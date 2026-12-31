@@ -1,0 +1,253 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'sujeetgau12@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidContactMessage(data) {
+      return data.keys().hasAll(['name', 'email', 'topic', 'message', 'status', 'createdAt'])
+        && data.keys().hasOnly(['name', 'email', 'topic', 'message', 'status', 'createdAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 120
+        && data.email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')
+        && data.topic is string && data.topic in ['UI/UX Design', '3D Art & Blender', 'Game Development', 'Web & Interactive']
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 1500
+        && data.status is string && data.status in ['new', 'read', 'archived']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidGuestbookEntry(data) {
+      return data.keys().hasAll(['authorUid', 'authorName', 'roleTag', 'message', 'mood', 'isPublic', 'createdAt'])
+        && data.keys().hasOnly(['authorUid', 'authorName', 'roleTag', 'message', 'mood', 'isPublic', 'createdAt', 'pinned', 'adminReply', 'adminRepliedAt'])
+        && data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128
+        && data.authorUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
+        && data.roleTag is string && data.roleTag.size() <= 40
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 400
+        && data.mood is string && data.mood in ['spark', 'fire', 'rocket', 'heart', 'code']
+        && data.isPublic is bool
+        && data.createdAt is timestamp
+        && (!('pinned' in data) || data.pinned is bool)
+        && (!('adminReply' in data) || (data.adminReply is string && data.adminReply.size() <= 400))
+        && (!('adminRepliedAt' in data) || data.adminRepliedAt is timestamp);
+    }
+
+    function isValidProjectReaction(data, projectId) {
+      return data.keys().hasAll(['projectId', 'likeCount', 'fireCount', 'wowCount', 'updatedAt'])
+        && data.keys().hasOnly(['projectId', 'likeCount', 'fireCount', 'wowCount', 'updatedAt'])
+        && data.projectId is string && data.projectId == projectId && data.projectId.size() <= 80
+        && data.projectId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.likeCount is int && data.likeCount >= 0
+        && data.fireCount is int && data.fireCount >= 0
+        && data.wowCount is int && data.wowCount >= 0
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReactionVote(data, uid) {
+      return data.keys().hasAll(['uid', 'reaction', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'reaction', 'updatedAt'])
+        && data.uid is string && data.uid == uid && data.uid.size() <= 128
+        && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.reaction is string && data.reaction in ['like', 'fire', 'wow', 'none']
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidArcadeScore(data) {
+      return data.keys().hasAll(['uid', 'playerName', 'gameId', 'score', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'playerName', 'gameId', 'score', 'createdAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.playerName is string && data.playerName.size() >= 1 && data.playerName.size() <= 32
+        && data.gameId is string && data.gameId in ['runner', 'breaker', 'snake', 'catcher']
+        && data.score is int && data.score >= 1 && data.score <= 999999
+        && data.createdAt is timestamp;
+    }
+
+    function isValidVisitorPresence(data, sessionId) {
+      return data.keys().hasAll(['sessionId', 'page', 'lastSeen'])
+        && data.keys().hasOnly(['sessionId', 'page', 'lastSeen'])
+        && data.sessionId is string && data.sessionId == sessionId
+        && data.sessionId.size() >= 8 && data.sessionId.size() <= 64
+        && data.sessionId.matches('^[a-zA-Z0-9_\\-]{8,64}$')
+        && data.page is string && data.page in ['home', 'about', 'projects', 'certificates', 'devlog', 'arcade', 'resume', 'terms']
+        && data.lastSeen is timestamp;
+    }
+
+    function expectedDelta(kind, prevReaction, nextReaction) {
+      return (nextReaction == kind ? 1 : 0) - (prevReaction == kind ? 1 : 0);
+    }
+
+    function isAtomicReactionUpdate(projectId, prevData, nextData) {
+      let votePath = /databases/$(database)/documents/projectReactions/$(projectId)/votes/$(request.auth.uid);
+      let prevReaction = exists(votePath) ? get(votePath).data.reaction : 'none';
+      let nextReaction = getAfter(votePath).data.reaction;
+      return existsAfter(votePath)
+        && nextData.likeCount == prevData.likeCount + expectedDelta('like', prevReaction, nextReaction)
+        && nextData.fireCount == prevData.fireCount + expectedDelta('fire', prevReaction, nextReaction)
+        && nextData.wowCount == prevData.wowCount + expectedDelta('wow', prevReaction, nextReaction);
+    }
+
+    function isAtomicReactionCreate(projectId, nextData) {
+      let votePath = /databases/$(database)/documents/projectReactions/$(projectId)/votes/$(request.auth.uid);
+      let nextReaction = getAfter(votePath).data.reaction;
+      return existsAfter(votePath)
+        && nextData.likeCount == (nextReaction == 'like' ? 1 : 0)
+        && nextData.fireCount == (nextReaction == 'fire' ? 1 : 0)
+        && nextData.wowCount == (nextReaction == 'wow' ? 1 : 0);
+    }
+
+    // Admin registry (never writable from clients)
+    match /admins/{uid} {
+      allow get: if isVerifiedUser() && isValidId(uid) && request.auth.uid == uid;
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+
+    // Private Contact Inbox (write-only for public visitors, admin-only reads/triage)
+    match /contactMessages/{messageId} {
+      allow get: if isValidId(messageId) && isAdmin();
+      allow list: if isAdmin() && existing().status in ['new', 'read', 'archived'];
+      allow create: if isValidId(messageId)
+        && isValidContactMessage(incoming())
+        && incoming().status == 'new'
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(messageId)
+        && isValidContactMessage(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+        && incoming().name == existing().name
+        && incoming().email == existing().email
+        && incoming().topic == existing().topic
+        && incoming().message == existing().message
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(messageId) && isAdmin();
+    }
+
+    // Public Guestbook Wall (zero PII stored; public read, verified Google write)
+    match /guestbookEntries/{entryId} {
+      allow get: if isValidId(entryId) && (existing().isPublic == true || isAdmin());
+      allow list: if existing().isPublic == true;
+      allow create: if isVerifiedUser()
+        && isValidId(entryId)
+        && isValidGuestbookEntry(incoming())
+        && incoming().keys().hasOnly(['authorUid', 'authorName', 'roleTag', 'message', 'mood', 'isPublic', 'createdAt'])
+        && incoming().authorUid == request.auth.uid
+        && incoming().isPublic == true
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(entryId)
+        && isValidGuestbookEntry(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['pinned', 'adminReply', 'adminRepliedAt'])
+        && incoming().authorUid == existing().authorUid
+        && incoming().authorName == existing().authorName
+        && incoming().roleTag == existing().roleTag
+        && incoming().message == existing().message
+        && incoming().mood == existing().mood
+        && incoming().isPublic == existing().isPublic
+        && incoming().createdAt == existing().createdAt
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['adminReply']) || incoming().adminRepliedAt == request.time);
+      allow delete: if isVerifiedUser()
+        && isValidId(entryId)
+        && (existing().authorUid == request.auth.uid || isAdmin());
+    }
+
+    // Project & Certificate Reactions Aggregate + Atomic Per-User Vote Subcollection
+    match /projectReactions/{projectId} {
+      allow get: if isValidId(projectId);
+      allow list: if request.query.limit <= 60;
+      allow create: if isVerifiedUser()
+        && isValidId(projectId)
+        && isValidProjectReaction(incoming(), projectId)
+        && incoming().updatedAt == request.time
+        && isAtomicReactionCreate(projectId, incoming());
+      allow update: if isVerifiedUser()
+        && isValidId(projectId)
+        && isValidProjectReaction(incoming(), projectId)
+        && incoming().projectId == existing().projectId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['likeCount', 'fireCount', 'wowCount', 'updatedAt'])
+        && isAtomicReactionUpdate(projectId, existing(), incoming());
+      allow delete: if false;
+
+      match /votes/{uid} {
+        allow get: if isVerifiedUser() && isValidId(projectId) && isValidId(uid) && request.auth.uid == uid;
+        allow list: if isVerifiedUser() && existing().uid == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isValidId(projectId)
+          && isValidId(uid)
+          && request.auth.uid == uid
+          && isValidReactionVote(incoming(), uid)
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/projectReactions/$(projectId));
+        allow update: if isVerifiedUser()
+          && isValidId(projectId)
+          && isValidId(uid)
+          && request.auth.uid == uid
+          && isValidReactionVote(incoming(), uid)
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['reaction', 'updatedAt'])
+          && existsAfter(/databases/$(database)/documents/projectReactions/$(projectId));
+        allow delete: if false;
+      }
+    }
+
+    // Public Arcade High-Score Leaderboard (zero PII; verified Google submit, admin moderate)
+    match /arcadeScores/{entryId} {
+      allow get: if isValidId(entryId);
+      allow list: if request.query.limit <= 30;
+      allow create: if isVerifiedUser()
+        && isValidId(entryId)
+        && isValidArcadeScore(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(entryId);
+    }
+
+    // Anonymous Live Visitor Presence (zero PII; bounded read, server-time heartbeat)
+    match /visitorPresence/{sessionId} {
+      allow get: if isValidId(sessionId) && sessionId.matches('^[a-zA-Z0-9_\\-]{8,64}$');
+      allow list: if request.query.limit <= 25;
+      allow create: if isValidId(sessionId)
+        && isValidVisitorPresence(incoming(), sessionId)
+        && incoming().lastSeen == request.time;
+      allow update: if isValidId(sessionId)
+        && isValidVisitorPresence(incoming(), sessionId)
+        && incoming().sessionId == existing().sessionId
+        && incoming().lastSeen == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['page', 'lastSeen']);
+      allow delete: if isAdmin() && isValidId(sessionId);
+    }
+  }
+}

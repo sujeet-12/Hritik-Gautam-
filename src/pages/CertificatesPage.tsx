@@ -1,13 +1,23 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { LearningDataBoard } from '../components/LearningDataBoard';
+import { ProjectReactionBar } from '../components/ProjectReactionBar';
 import { RevealTiltCard } from '../components/RevealTiltCard';
 import { CERTIFICATES, SOLOLEARN_TIMELINE } from '../data/portfolioData';
+import {
+  fetchAllProjectReactions,
+  type ProjectReactionSummary,
+} from '../services/portfolioBackend';
 import type { PageId } from '../types/navigation';
-import { filterCertificatesByYear } from '../utils/officeLogic';
+import {
+  buildShareUrl,
+  filterCertificatesByYear,
+} from '../utils/officeLogic';
 
 interface CertificatesPageProps {
   onNavigate: (page: PageId, scrollId?: string) => void;
   onInspectImage: (src: string, title: string) => void;
+  initialCertId?: string | null;
+  onClearInitialCert?: () => void;
 }
 
 const LANGUAGES_COVERED = [
@@ -30,9 +40,31 @@ const YEAR_FILTERS = ['All', '2026', '2025', '2024'] as const;
 export function CertificatesPage({
   onNavigate,
   onInspectImage,
+  initialCertId,
+  onClearInitialCert,
 }: CertificatesPageProps) {
   const [selectedYear, setSelectedYear] =
     useState<(typeof YEAR_FILTERS)[number]>('All');
+  const [copiedCertId, setCopiedCertId] = useState<string | null>(null);
+  const [reactionsMap, setReactionsMap] = useState<
+    Record<string, ProjectReactionSummary>
+  >({});
+
+  useEffect(() => {
+    let active = true;
+    fetchAllProjectReactions()
+      .then((map) => {
+        if (active) setReactionsMap(map);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleReactionChange = (summary: ProjectReactionSummary) => {
+    setReactionsMap((prev) => ({ ...prev, [summary.projectId]: summary }));
+  };
 
   const mbtbCert = useMemo(
     () => CERTIFICATES.find((c) => c.orientation === 'portrait'),
@@ -48,6 +80,36 @@ export function CertificatesPage({
     () => filterCertificatesByYear(sololearnCerts, selectedYear),
     [sololearnCerts, selectedYear],
   );
+
+  useEffect(() => {
+    if (!initialCertId) return;
+    const found = CERTIFICATES.find((c) => c.id === initialCertId);
+    if (found && found.image) {
+      onInspectImage(
+        found.image,
+        `${found.title} — ${found.issuer} (${found.credentialId})`,
+      );
+      onClearInitialCert?.();
+    }
+  }, [initialCertId, onClearInitialCert, onInspectImage]);
+
+  const handleCopyCertLink = async (certId: string) => {
+    const shareUrl = buildShareUrl(
+      window.location.origin,
+      window.location.pathname,
+      'certificates',
+      certId,
+    );
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopiedCertId(certId);
+      window.setTimeout(() => {
+        setCopiedCertId((prev) => (prev === certId ? null : prev));
+      }, 2200);
+    } catch {
+      setCopiedCertId(null);
+    }
+  };
 
   return (
     <div className="max-w-[1280px] mx-auto px-6 py-10 sm:py-14">
@@ -339,11 +401,39 @@ export function CertificatesPage({
                   </div>
                 </div>
 
-                <div className="mt-5 pt-4 border-t border-[#1C1917]/10 flex flex-wrap items-center justify-between gap-2 text-xs text-[#6A645B] font-semibold">
-                  <span>{mbtbCert.topics.join(' · ')}</span>
-                  <span className="font-mono-tabular text-orange-700 font-bold">
-                    Issued {mbtbCert.issuedDate}
-                  </span>
+                <div className="mt-5 pt-4 border-t border-[#1C1917]/10 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#6A645B] font-semibold">
+                    <span>{mbtbCert.topics.join(' · ')}</span>
+                    <span className="font-mono-tabular text-orange-700 font-bold">
+                      Issued {mbtbCert.issuedDate}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <ProjectReactionBar
+                      projectId={mbtbCert.id}
+                      initialSummary={reactionsMap[mbtbCert.id]}
+                      onSummaryChange={handleReactionChange}
+                      compact
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyCertLink(mbtbCert.id)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#FAF8F4] border border-[#1C1917]/12 text-xs font-bold text-[#1C1917] hover:bg-orange-50 hover:border-orange-400 transition-colors cursor-pointer"
+                    >
+                      <iconify-icon
+                        icon={
+                          copiedCertId === mbtbCert.id
+                            ? 'lucide:check'
+                            : 'lucide:share-2'
+                        }
+                        width="12"
+                        height="12"
+                      />
+                      <span>
+                        {copiedCertId === mbtbCert.id ? 'Copied' : 'Copy Link'}
+                      </span>
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -552,9 +642,36 @@ export function CertificatesPage({
                     </span>
                   ))}
                 </div>
-                <div className="flex items-center justify-between text-xs font-bold text-[#1C1917]">
-                  <span className="text-[#57534E]">{cert.recipient}</span>
-                  <span className="font-mono-tabular text-[11px] text-orange-700">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-[#1C1917]">
+                  <ProjectReactionBar
+                    projectId={cert.id}
+                    initialSummary={reactionsMap[cert.id]}
+                    onSummaryChange={handleReactionChange}
+                    compact
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyCertLink(cert.id)}
+                    aria-label={`Copy shareable link for ${cert.title}`}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#FAF8F4] border border-[#1C1917]/12 text-[11px] font-bold text-[#1C1917] hover:bg-orange-50 hover:border-orange-400 transition-colors cursor-pointer shrink-0"
+                  >
+                    <iconify-icon
+                      icon={
+                        copiedCertId === cert.id
+                          ? 'lucide:check'
+                          : 'lucide:share-2'
+                      }
+                      width="11"
+                      height="11"
+                    />
+                    <span>
+                      {copiedCertId === cert.id ? 'Copied' : 'Copy Link'}
+                    </span>
+                  </button>
+                </div>
+                <div className="text-[11px] font-semibold text-[#57534E] truncate">
+                  {cert.recipient} ·{' '}
+                  <span className="font-mono-tabular text-orange-700">
                     {cert.issuedDate}
                   </span>
                 </div>

@@ -13,9 +13,19 @@ import {
   type CameraTargetPose,
 } from './presets';
 import {
+  clampWalkPosition,
+  computeTimeOfDayLighting,
+  computeWalkStep,
+  detectRoomPropTarget,
+  type RoomPropId,
+  type WalkBounds,
+} from '../utils/livingOfficeLogic';
+import {
   detectSeatTarget,
+  isDeskMonitorNode,
   isHostCharacterNode,
   isLegacyCafeSignNode,
+  shouldUseMobile3DMode,
 } from '../utils/officeLogic';
 import type {
   CameraPresetId,
@@ -35,9 +45,12 @@ interface CafeViewportProps {
   activePreset: CameraPresetId;
   presetTrigger: number;
   lightingMood: LightingMoodId;
+  timeOfDay: number | null;
   lampOn: boolean;
   autoOrbit: boolean;
   wireframe: boolean;
+  walkMode: boolean;
+  walkJoystickRef?: React.MutableRefObject<{ x: number; y: number }>;
   hostGreeted: boolean;
   selectedPart: SelectedPartInfo | null;
   onLoadProgress: (info: LoadProgressInfo) => void;
@@ -46,9 +59,13 @@ interface CafeViewportProps {
   onSelectPart: (info: SelectedPartInfo | null) => void;
   onRequestSeat: (seat: SeatTarget) => void;
   onTapHost: () => void;
+  onOpenMonitor: () => void;
+  onTapProp?: (propId: RoomPropId) => void;
   onHoverTarget: (target: InteractiveTarget | null) => void;
   onUserOrbitStart: () => void;
   retryToken: number;
+  lowPowerMode?: boolean;
+  onRegisterCapture?: (fn: (() => string | null) | null) => void;
 }
 
 const _camPos = new THREE.Vector3();
@@ -92,6 +109,32 @@ function createRadialShadowTexture(): THREE.CanvasTexture {
     grad.addColorStop(0.58, 'rgba(0, 0, 0, 0.34)');
     grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createDustMoteTexture(): THREE.CanvasTexture {
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const g = ctx.createRadialGradient(
+      size / 2,
+      size / 2,
+      0,
+      size / 2,
+      size / 2,
+      size / 2,
+    );
+    g.addColorStop(0, 'rgba(255, 244, 224, 1)');
+    g.addColorStop(0.4, 'rgba(255, 200, 140, 0.55)');
+    g.addColorStop(1, 'rgba(255, 180, 100, 0)');
+    ctx.fillStyle = g;
     ctx.fillRect(0, 0, size, size);
   }
   const tex = new THREE.CanvasTexture(canvas);
@@ -310,9 +353,12 @@ export function CafeViewport({
   activePreset,
   presetTrigger,
   lightingMood,
+  timeOfDay,
   lampOn,
   autoOrbit,
   wireframe,
+  walkMode,
+  walkJoystickRef,
   hostGreeted,
   selectedPart,
   onLoadProgress,
@@ -321,9 +367,13 @@ export function CafeViewport({
   onSelectPart,
   onRequestSeat,
   onTapHost,
+  onOpenMonitor,
+  onTapProp,
   onHoverTarget,
   onUserOrbitStart,
   retryToken,
+  lowPowerMode = false,
+  onRegisterCapture,
 }: CafeViewportProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const autoOrbitPropRef = useRef(autoOrbit);
@@ -332,6 +382,12 @@ export function CafeViewport({
   lampOnPropRef.current = lampOn;
   const moodPropRef = useRef(lightingMood);
   moodPropRef.current = lightingMood;
+  const timeOfDayPropRef = useRef<number | null>(timeOfDay);
+  timeOfDayPropRef.current = timeOfDay;
+  const walkModePropRef = useRef(walkMode);
+  walkModePropRef.current = walkMode;
+  const joystickPropRef = useRef(walkJoystickRef);
+  joystickPropRef.current = walkJoystickRef;
 
   const callbacksRef = useRef({
     onLoadProgress,
@@ -340,6 +396,8 @@ export function CafeViewport({
     onSelectPart,
     onRequestSeat,
     onTapHost,
+    onOpenMonitor,
+    onTapProp,
     onHoverTarget,
     onUserOrbitStart,
   });
@@ -350,17 +408,21 @@ export function CafeViewport({
     onSelectPart,
     onRequestSeat,
     onTapHost,
+    onOpenMonitor,
+    onTapProp,
     onHoverTarget,
     onUserOrbitStart,
   };
 
   const sceneControllerRef = useRef<{
-    applyMood: (mood: LightingMoodId, isLampOn: boolean) => void;
+    applyMood: (mood: LightingMoodId, isLampOn: boolean, hour: number | null) => void;
     applyPreset: (preset: CameraPresetId) => void;
     setAutoOrbit: (enabled: boolean) => void;
     setWireframe: (enabled: boolean) => void;
+    setWalkMode: (enabled: boolean) => void;
     setHostGreeted: (greeted: boolean) => void;
     clearSelection: () => void;
+    captureSnapshot: () => string | null;
   } | null>(null);
 
   useEffect(() => {
@@ -388,35 +450,65 @@ export function CafeViewport({
     let selectedMesh: THREE.Mesh | null = null;
     let lastHoveredTarget: InteractiveTarget | null = null;
     let isCurrentlySeated = false;
+    let isWalkActive = false;
+    let walkYaw = 0.55;
+    let walkPitch = -0.06;
+    let walkPos = { x: 1.5, z: 1.35 };
+    let walkEyeY = 1.65;
+    let walkBounds: WalkBounds = { minX: -2.2, maxX: 2.2, minZ: -1.1, maxZ: 2.0 };
+    let isWalkDragging = false;
+    let walkLastX = 0;
+    let walkLastY = 0;
+    const walkKeys = new Set<string>();
     const savedEmissives = new WeakMap<THREE.Material, THREE.Color>();
     const selectableMeshes: THREE.Mesh[] = [];
     const trackedMaterials = new Set<THREE.Material>();
 
     const isSoftwareGl = detectSoftwareWebGL();
+    const navWithHints = navigator as Navigator & {
+      deviceMemory?: number;
+      connection?: { saveData?: boolean };
+    };
+    const isMobileTier = shouldUseMobile3DMode({
+      viewportWidth: window.innerWidth,
+      coarsePointer: Boolean(window.matchMedia?.('(pointer: coarse)').matches),
+      userAgent: navigator.userAgent || '',
+      deviceMemory: navWithHints.deviceMemory,
+      saveData: Boolean(navWithHints.connection?.saveData),
+    });
+    const isLiteMode = isSoftwareGl || isMobileTier || Boolean(lowPowerMode);
     const targetMaxDim = 7.2;
 
     const width = container.clientWidth || 800;
     const height = container.clientHeight || 540;
 
     const renderer = new THREE.WebGLRenderer({
-      antialias: !isSoftwareGl,
-      powerPreference: 'high-performance',
+      antialias: !isLiteMode,
+      powerPreference: isMobileTier ? 'default' : 'high-performance',
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.02;
+    renderer.toneMappingExposure = 0.78;
     renderer.setPixelRatio(
-      isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2),
+      isSoftwareGl
+        ? 1
+        : isMobileTier
+          ? Math.min(window.devicePixelRatio || 1, 1.5)
+          : Math.min(window.devicePixelRatio || 1, 2),
     );
     renderer.setSize(width, height);
-    renderer.shadowMap.enabled = !isSoftwareGl;
+    renderer.shadowMap.enabled = !isLiteMode;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.domElement.style.display = 'block';
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
+    renderer.domElement.style.touchAction = 'none';
     container.appendChild(renderer.domElement);
 
-    const maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
+    const maxAnisotropy = Math.min(
+      renderer.capabilities.getMaxAnisotropy(),
+      isMobileTier ? 4 : 8,
+    );
 
     const scene = new THREE.Scene();
     const initialMood = LIGHTING_MOODS[lightingMood];
@@ -464,15 +556,15 @@ export function CafeViewport({
     configureControlsForMode(false);
     controls.update();
 
-    // Clean standalone studio lighting rig (balanced so wood & walls stay rich)
-    const hemiLight = new THREE.HemisphereLight(0xb8c8e8, 0x261d17, 0.48);
+    // Balanced cinematic studio lighting rig so white walls, oak wood, and beige chair stay rich
+    const hemiLight = new THREE.HemisphereLight(0xa8bfe8, 0x241913, 0.22);
     hemiLight.position.set(0, 16, 0);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xffe4c4, 1.48);
+    const keyLight = new THREE.DirectionalLight(0xffe0b8, isLiteMode ? 0.94 : 0.88);
     keyLight.position.set(8.5, 12.5, 7.8);
-    keyLight.castShadow = !isSoftwareGl;
-    keyLight.shadow.mapSize.set(2048, 2048);
+    keyLight.castShadow = !isLiteMode;
+    keyLight.shadow.mapSize.set(isMobileTier ? 1024 : 2048, isMobileTier ? 1024 : 2048);
     keyLight.shadow.camera.near = 0.5;
     keyLight.shadow.camera.far = 36;
     keyLight.shadow.camera.left = -8;
@@ -484,36 +576,36 @@ export function CafeViewport({
     scene.add(keyLight);
     scene.add(keyLight.target);
 
-    const rimLight = new THREE.DirectionalLight(0x84aae8, 0.92);
+    const rimLight = new THREE.DirectionalLight(0x7ca6e8, 0.48);
     rimLight.position.set(-7.5, 6.8, -8.5);
     scene.add(rimLight);
 
-    // Warm interior bounce so sofa, desk, laptop & chair glow warmly when seated
-    const warmInteriorLight = new THREE.PointLight(0xffad5c, 2.6, 14, 1.45);
-    warmInteriorLight.position.set(-0.2, 2.65, 0.15);
+    // Warm interior accent bounce without blowing out the back wall
+    const warmInteriorLight = new THREE.PointLight(0xffa045, 0.82, 12, 1.85);
+    warmInteriorLight.position.set(-0.2, 2.55, 0.15);
     scene.add(warmInteriorLight);
 
-    const deskFillLight = new THREE.PointLight(0xffe8cc, 1.25, 10, 1.6);
-    deskFillLight.position.set(0.1, 2.1, -0.3);
+    const deskFillLight = new THREE.PointLight(0xffdfb6, 0.32, 9, 1.9);
+    deskFillLight.position.set(0.1, 2.05, -0.3);
     scene.add(deskFillLight);
 
     let studioSoftbox: THREE.RectAreaLight | null = null;
-    if (!isSoftwareGl) {
+    if (!isLiteMode) {
       RectAreaLightUniformsLib.init();
-      studioSoftbox = new THREE.RectAreaLight(0xfff1dc, 1.15, 5.5, 3.8);
+      studioSoftbox = new THREE.RectAreaLight(0xffecd0, 0.32, 5.5, 3.8);
       studioSoftbox.position.set(-3.8, 5.5, 5.2);
       studioSoftbox.lookAt(0, 1.2, 0);
       scene.add(studioSoftbox);
     }
 
-    // Subtle soft grounding shadow directly under the standalone 3D office (no extra world props)
+    // Subtle soft grounding shadow directly under the standalone 3D office
     const shadowTex = createRadialShadowTexture();
     const shadowGeo = new THREE.PlaneGeometry(1, 1);
     const shadowMat = new THREE.MeshBasicMaterial({
       map: shadowTex,
       transparent: true,
       depthWrite: false,
-      opacity: 0.85,
+      opacity: 0.88,
     });
     const contactShadowPlane = new THREE.Mesh(shadowGeo, shadowMat);
     contactShadowPlane.rotation.x = -Math.PI / 2;
@@ -521,6 +613,96 @@ export function CafeViewport({
     contactShadowPlane.scale.set(10, 7, 1);
     contactShadowPlane.visible = false;
     scene.add(contactShadowPlane);
+
+    // Subtle warm studio turntable glow underneath the cutaway diorama for cinematic depth
+    const glowCanvas = document.createElement('canvas');
+    glowCanvas.width = 256;
+    glowCanvas.height = 256;
+    const glowCtx = glowCanvas.getContext('2d');
+    if (glowCtx) {
+      const grad = glowCtx.createRadialGradient(128, 128, 10, 128, 128, 124);
+      grad.addColorStop(0, 'rgba(251, 146, 60, 0.34)');
+      grad.addColorStop(0.45, 'rgba(234, 88, 12, 0.14)');
+      grad.addColorStop(0.78, 'rgba(249, 115, 22, 0.04)');
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      glowCtx.fillStyle = grad;
+      glowCtx.fillRect(0, 0, 256, 256);
+    }
+    const plinthGlowTex = new THREE.CanvasTexture(glowCanvas);
+    plinthGlowTex.colorSpace = THREE.SRGBColorSpace;
+    const plinthGlowGeo = new THREE.PlaneGeometry(11.8, 11.8);
+    const plinthGlowMat = new THREE.MeshBasicMaterial({
+      map: plinthGlowTex,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      opacity: 0.58,
+    });
+    const plinthGlowMesh = new THREE.Mesh(plinthGlowGeo, plinthGlowMat);
+    plinthGlowMesh.rotation.x = -Math.PI / 2;
+    plinthGlowMesh.position.y = -0.02;
+    scene.add(plinthGlowMesh);
+
+    // Velvety dark studio gradient dome so the 3D office pops cleanly instead of floating in a flat void
+    const bgDomeGeo = new THREE.SphereGeometry(52, 24, 18);
+    const bgDomeCanvas = document.createElement('canvas');
+    bgDomeCanvas.width = 256;
+    bgDomeCanvas.height = 256;
+    const bgCtx = bgDomeCanvas.getContext('2d');
+    if (bgCtx) {
+      const bGrad = bgCtx.createLinearGradient(0, 0, 0, 256);
+      bGrad.addColorStop(0, '#07070b');
+      bGrad.addColorStop(0.45, '#12101a');
+      bGrad.addColorStop(0.72, '#1f1614');
+      bGrad.addColorStop(1, '#09090d');
+      bgCtx.fillStyle = bGrad;
+      bgCtx.fillRect(0, 0, 256, 256);
+    }
+    const bgDomeTex = new THREE.CanvasTexture(bgDomeCanvas);
+    bgDomeTex.colorSpace = THREE.SRGBColorSpace;
+    const bgDomeMat = new THREE.MeshBasicMaterial({
+      map: bgDomeTex,
+      side: THREE.BackSide,
+      depthWrite: false,
+    });
+    const bgDomeMesh = new THREE.Mesh(bgDomeGeo, bgDomeMat);
+    scene.add(bgDomeMesh);
+
+    // Floating warm dust motes drifting through the studio light
+    const dustCount = isLiteMode ? 48 : 96;
+    const dustBasePos = new Float32Array(dustCount * 3);
+    const dustPositions = new Float32Array(dustCount * 3);
+    const dustPhases = new Float32Array(dustCount);
+    for (let i = 0; i < dustCount; i++) {
+      const bx = (Math.random() - 0.5) * 6.4;
+      const by = 0.65 + Math.random() * 2.85;
+      const bz = (Math.random() - 0.5) * 4.4;
+      dustBasePos[i * 3] = bx;
+      dustBasePos[i * 3 + 1] = by;
+      dustBasePos[i * 3 + 2] = bz;
+      dustPositions[i * 3] = bx;
+      dustPositions[i * 3 + 1] = by;
+      dustPositions[i * 3 + 2] = bz;
+      dustPhases[i] = Math.random() * Math.PI * 2;
+    }
+    const dustGeo = new THREE.BufferGeometry();
+    dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPositions, 3));
+    const dustTex = createDustMoteTexture();
+    const dustMat = new THREE.PointsMaterial({
+      map: dustTex,
+      color: 0xffd09a,
+      size: isLiteMode ? 0.068 : 0.055,
+      transparent: true,
+      opacity: 0.36,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      sizeAttenuation: true,
+    });
+    const dustPoints = new THREE.Points(dustGeo, dustMat);
+    dustPoints.name = 'studio_dust_motes';
+    dustPoints.frustumCulled = false;
+    scene.add(dustPoints);
+    let dustElapsed = 0;
 
     const clock = new THREE.Clock();
     let autoOrbitDesired = autoOrbitPropRef.current;
@@ -636,7 +818,50 @@ export function CafeViewport({
           }
         }
 
-        controls.update();
+        if (isWalkActive) {
+          let fwd = 0;
+          let strafe = 0;
+          if (walkKeys.has('KeyW') || walkKeys.has('ArrowUp')) fwd += 1;
+          if (walkKeys.has('KeyS') || walkKeys.has('ArrowDown')) fwd -= 1;
+          if (walkKeys.has('KeyD') || walkKeys.has('ArrowRight')) strafe += 1;
+          if (walkKeys.has('KeyA') || walkKeys.has('ArrowLeft')) strafe -= 1;
+
+          const joy = joystickPropRef.current?.current;
+          if (joy && (Math.abs(joy.x) > 0.06 || Math.abs(joy.y) > 0.06)) {
+            strafe += joy.x;
+            fwd += -joy.y;
+          }
+
+          if (Math.abs(fwd) > 0.01 || Math.abs(strafe) > 0.01) {
+            const step = computeWalkStep({
+              forward: fwd,
+              strafe,
+              yaw: walkYaw,
+              speed: 2.35,
+              deltaSec: delta,
+            });
+            walkPos = clampWalkPosition(
+              walkPos.x + step.dx,
+              walkPos.z + step.dz,
+              walkBounds,
+            );
+            needsAnotherFrame = true;
+          }
+
+          camera.position.set(walkPos.x, walkEyeY, walkPos.z);
+          camera.rotation.order = 'YXZ';
+          camera.rotation.set(walkPitch, walkYaw, 0);
+          controls.target.set(
+            walkPos.x - Math.sin(walkYaw) * 0.4,
+            walkEyeY + Math.sin(walkPitch) * 0.4,
+            walkPos.z - Math.cos(walkYaw) * 0.4,
+          );
+          if (!isSoftwareGl) {
+            needsAnotherFrame = true;
+          }
+        } else {
+          controls.update();
+        }
 
         // Keep Hritik's 2D standee facing the camera horizontally (cylindrical Y-billboard)
         if (hostGroup && hostSpriteMesh) {
@@ -657,8 +882,25 @@ export function CafeViewport({
           }
         }
 
+        // Gentle floating dust mote drift on GPU devices
+        if (!isSoftwareGl && modelRoot) {
+          dustElapsed += delta;
+          const posAttr = dustGeo.attributes.position as THREE.BufferAttribute;
+          for (let i = 0; i < dustCount; i++) {
+            const p = dustPhases[i];
+            posAttr.setXYZ(
+              i,
+              dustBasePos[i * 3] + Math.sin(dustElapsed * 0.42 + p) * 0.14,
+              dustBasePos[i * 3 + 1] + Math.sin(dustElapsed * 0.62 + p * 1.4) * 0.11,
+              dustBasePos[i * 3 + 2] + Math.cos(dustElapsed * 0.36 + p * 0.8) * 0.14,
+            );
+          }
+          posAttr.needsUpdate = true;
+        }
+
         if (
           !isSoftwareGl &&
+          !isWalkActive &&
           autoOrbitDesired &&
           !isCurrentlySeated &&
           !activeTransition
@@ -683,54 +925,100 @@ export function CafeViewport({
       });
     }
 
-    function applyMoodToScene(moodId: LightingMoodId, isLampOn: boolean) {
+    function applyMoodToScene(
+      moodId: LightingMoodId,
+      isLampOn: boolean,
+      hour: number | null,
+    ) {
+      if (hour !== null && Number.isFinite(hour)) {
+        const tod = computeTimeOfDayLighting(hour, isLampOn);
+        scene.background = new THREE.Color(tod.backgroundHex);
+        keyLight.color.set(tod.keyColorHex);
+        keyLight.intensity = tod.keyIntensity;
+        keyLight.position.set(
+          tod.keyPosition[0],
+          tod.keyPosition[1],
+          tod.keyPosition[2],
+        );
+        hemiLight.color.set(tod.hemiSkyHex);
+        hemiLight.groundColor.set(tod.hemiGroundHex);
+        hemiLight.intensity = tod.hemiIntensity;
+        rimLight.color.set(tod.rimColorHex);
+        rimLight.intensity = tod.rimIntensity;
+        warmInteriorLight.color.set(tod.interiorColorHex);
+        warmInteriorLight.intensity = tod.interiorIntensity;
+        deskFillLight.intensity = tod.interiorIntensity * 0.48;
+        renderer.toneMappingExposure = tod.exposure;
+        dustMat.opacity = tod.dustOpacity;
+        if (studioSoftbox) {
+          studioSoftbox.intensity = hour >= 8 && hour <= 18 ? 1.25 : 0.65;
+        }
+        for (const mat of lampEmissiveMaterials) {
+          mat.emissiveIntensity = isLampOn ? 1.55 : 0.12;
+        }
+        requestRender();
+        return;
+      }
+
       const mood = LIGHTING_MOODS[moodId];
       scene.background = new THREE.Color(mood.backgroundHex);
       const lampFactor = isLampOn ? 1 : 0.14;
 
       if (moodId === 'evening') {
-        keyLight.color.set(0xffe6ca);
-        keyLight.intensity = 1.48;
+        keyLight.color.set(0xffe0b8);
+        keyLight.intensity = isLiteMode ? 0.94 : 0.88;
         keyLight.position.set(8.5, 12.5, 7.8);
-        hemiLight.color.set(0xb2c4e6);
-        hemiLight.groundColor.set(0x211914);
-        hemiLight.intensity = 0.48;
-        rimLight.color.set(0x84aae8);
-        rimLight.intensity = 0.92;
-        warmInteriorLight.color.set(0xffb469);
-        warmInteriorLight.intensity = 2.6 * lampFactor;
-        deskFillLight.intensity = 1.25 * lampFactor;
-        renderer.toneMappingExposure = 1.02;
-        if (studioSoftbox) studioSoftbox.intensity = 1.15;
+        hemiLight.color.set(0xa8bfe8);
+        hemiLight.groundColor.set(0x241913);
+        hemiLight.intensity = 0.22;
+        rimLight.color.set(0x7ca6e8);
+        rimLight.intensity = 0.48;
+        warmInteriorLight.color.set(0xffa045);
+        warmInteriorLight.intensity = 0.82 * lampFactor;
+        deskFillLight.intensity = 0.32 * lampFactor;
+        renderer.toneMappingExposure = 0.78;
+        dustMat.opacity = 0.36;
+        plinthGlowMat.color.set(0xfb923c);
+        plinthGlowMat.opacity = 0.58;
+        bgDomeMat.color.set(0xffffff);
+        if (studioSoftbox) studioSoftbox.intensity = 0.32;
       } else if (moodId === 'golden') {
-        keyLight.color.set(0xffb366);
-        keyLight.intensity = 1.85;
+        keyLight.color.set(0xffa64d);
+        keyLight.intensity = isLiteMode ? 1.16 : 1.08;
         keyLight.position.set(10.5, 7.2, 6.8);
-        hemiLight.color.set(0xffd2a6);
-        hemiLight.groundColor.set(0x241710);
-        hemiLight.intensity = 0.44;
+        hemiLight.color.set(0xffcf9e);
+        hemiLight.groundColor.set(0x24140a);
+        hemiLight.intensity = 0.2;
         rimLight.color.set(0xf97316);
-        rimLight.intensity = 0.65;
-        warmInteriorLight.color.set(0xff9438);
-        warmInteriorLight.intensity = 3.1 * lampFactor;
-        deskFillLight.intensity = 1.45 * lampFactor;
-        renderer.toneMappingExposure = 1.04;
-        if (studioSoftbox) studioSoftbox.intensity = 1.3;
+        rimLight.intensity = 0.54;
+        warmInteriorLight.color.set(0xff8c2b);
+        warmInteriorLight.intensity = 1.18 * lampFactor;
+        deskFillLight.intensity = 0.42 * lampFactor;
+        renderer.toneMappingExposure = 0.78;
+        dustMat.opacity = 0.46;
+        plinthGlowMat.color.set(0xf97316);
+        plinthGlowMat.opacity = 0.74;
+        bgDomeMat.color.set(0xffd2a6);
+        if (studioSoftbox) studioSoftbox.intensity = 0.28;
       } else {
         // Midnight dark moonlight mood with cozy interior accent when lamp is on
-        keyLight.color.set(0x9db8ff);
-        keyLight.intensity = 0.92;
+        keyLight.color.set(0x8eaaf5);
+        keyLight.intensity = 0.56;
         keyLight.position.set(-7.2, 11.4, 8.6);
-        hemiLight.color.set(0x5269ad);
-        hemiLight.groundColor.set(0x101320);
-        hemiLight.intensity = 0.36;
+        hemiLight.color.set(0x4b64b0);
+        hemiLight.groundColor.set(0x0d101c);
+        hemiLight.intensity = 0.18;
         rimLight.color.set(0xf97316);
-        rimLight.intensity = 0.88;
-        warmInteriorLight.color.set(0xff9b42);
-        warmInteriorLight.intensity = 3.35 * lampFactor;
-        deskFillLight.intensity = 1.65 * lampFactor;
-        renderer.toneMappingExposure = 0.98;
-        if (studioSoftbox) studioSoftbox.intensity = 0.55;
+        rimLight.intensity = 0.68;
+        warmInteriorLight.color.set(0xff8f33);
+        warmInteriorLight.intensity = 1.65 * lampFactor;
+        deskFillLight.intensity = 0.62 * lampFactor;
+        renderer.toneMappingExposure = 0.84;
+        dustMat.opacity = 0.34;
+        plinthGlowMat.color.set(0xea580c);
+        plinthGlowMat.opacity = 0.52;
+        bgDomeMat.color.set(0x5d72ad);
+        if (studioSoftbox) studioSoftbox.intensity = 0.16;
       }
 
       for (const mat of lampEmissiveMaterials) {
@@ -779,11 +1067,16 @@ export function CafeViewport({
         controls.maxPolarAngle = Math.PI * 0.85;
         clock.getDelta();
 
+        const responsiveFov =
+          !pose.seated && camera.aspect < 0.9
+            ? THREE.MathUtils.clamp(pose.fov + (0.9 - camera.aspect) * 38, pose.fov, 66)
+            : pose.fov;
+
         if (isSoftwareGl) {
           activeTransition = null;
           camera.position.copy(pose.position);
           controls.target.copy(pose.target);
-          camera.fov = pose.fov;
+          camera.fov = responsiveFov;
           camera.updateProjectionMatrix();
           configureControlsForMode(pose.seated);
           controls.update();
@@ -791,7 +1084,7 @@ export function CafeViewport({
           activeTransition = {
             position: pose.position.clone(),
             target: pose.target.clone(),
-            fov: pose.fov,
+            fov: responsiveFov,
             seated: pose.seated,
           };
         }
@@ -811,6 +1104,36 @@ export function CafeViewport({
         });
         requestRender();
       },
+      setWalkMode: (enabled: boolean) => {
+        if (!poses) return;
+        isWalkActive = enabled;
+        controls.enabled = !enabled;
+        if (enabled) {
+          activeTransition = null;
+          autoOrbitDesired = false;
+          controls.autoRotate = false;
+          walkPos = clampWalkPosition(
+            hostGroup ? hostGroup.position.x - 0.15 : 1.3,
+            hostGroup ? hostGroup.position.z + 0.95 : 1.15,
+            walkBounds,
+          );
+          walkYaw = 0.42;
+          walkPitch = -0.06;
+          camera.fov = 62;
+          camera.updateProjectionMatrix();
+          camera.position.set(walkPos.x, walkEyeY, walkPos.z);
+          camera.rotation.order = 'YXZ';
+          camera.rotation.set(walkPitch, walkYaw, 0);
+        } else {
+          walkKeys.clear();
+          isWalkDragging = false;
+          camera.rotation.set(0, 0, 0);
+          configureControlsForMode(false);
+          controls.update();
+        }
+        clock.getDelta();
+        requestRender();
+      },
       setHostGreeted: (greeted: boolean) => {
         isHostGreeted = greeted;
         if (greeted) {
@@ -827,6 +1150,14 @@ export function CafeViewport({
           setMeshHighlight(selectedMesh, false);
           selectedMesh = null;
           requestRender();
+        }
+      },
+      captureSnapshot: () => {
+        try {
+          renderer.render(scene, camera);
+          return renderer.domElement.toDataURL('image/png');
+        } catch {
+          return null;
         }
       },
     };
@@ -848,9 +1179,24 @@ export function CafeViewport({
     const handlePointerDown = (e: PointerEvent) => {
       downX = e.clientX;
       downY = e.clientY;
+      if (isWalkActive) {
+        isWalkDragging = true;
+        walkLastX = e.clientX;
+        walkLastY = e.clientY;
+      }
     };
 
     const handlePointerMove = (e: PointerEvent) => {
+      if (isWalkActive && isWalkDragging) {
+        const dx = e.clientX - walkLastX;
+        const dy = e.clientY - walkLastY;
+        walkLastX = e.clientX;
+        walkLastY = e.clientY;
+        walkYaw -= dx * 0.0045;
+        walkPitch = Math.max(-0.65, Math.min(0.65, walkPitch - dy * 0.004));
+        requestRender();
+        return;
+      }
       if (selectableMeshes.length === 0) return;
       const now = performance.now();
       if (now - lastHoverCheck < 55) return;
@@ -867,7 +1213,9 @@ export function CafeViewport({
         const names = collectHierarchyNames(hits[0].object);
         hoveredTarget = isHostCharacterNode(names)
           ? 'host'
-          : detectSeatTarget(names);
+          : isDeskMonitorNode(names)
+            ? 'monitor'
+            : detectSeatTarget(names) ?? (detectRoomPropTarget(names) ? 'prop' : null);
       }
       if (hoveredTarget !== lastHoveredTarget) {
         lastHoveredTarget = hoveredTarget;
@@ -892,6 +1240,7 @@ export function CafeViewport({
     };
 
     const handlePointerUp = (e: PointerEvent) => {
+      isWalkDragging = false;
       const dist = Math.hypot(e.clientX - downX, e.clientY - downY);
       if (dist > 5 || selectableMeshes.length === 0) return;
 
@@ -917,11 +1266,28 @@ export function CafeViewport({
           return;
         }
 
+        if (isDeskMonitorNode(hierarchyNames)) {
+          callbacksRef.current.onSelectPart(null);
+          callbacksRef.current.onOpenMonitor();
+          requestRender();
+          return;
+        }
+
         const seat = detectSeatTarget(hierarchyNames);
 
         if (seat) {
           callbacksRef.current.onSelectPart(null);
           callbacksRef.current.onRequestSeat(seat);
+          requestRender();
+          return;
+        }
+
+        const propId = detectRoomPropTarget(hierarchyNames);
+        if (propId && callbacksRef.current.onTapProp) {
+          selectedMesh = hitMesh;
+          setMeshHighlight(hitMesh, true);
+          callbacksRef.current.onSelectPart(null);
+          callbacksRef.current.onTapProp(propId);
           requestRender();
           return;
         }
@@ -950,11 +1316,41 @@ export function CafeViewport({
       requestRender();
     };
 
+    const handleKeyDownWalk = (e: KeyboardEvent) => {
+      if (!isWalkActive) return;
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement
+      ) {
+        return;
+      }
+      if (
+        e.code === 'KeyW' ||
+        e.code === 'KeyA' ||
+        e.code === 'KeyS' ||
+        e.code === 'KeyD' ||
+        e.code === 'ArrowUp' ||
+        e.code === 'ArrowDown' ||
+        e.code === 'ArrowLeft' ||
+        e.code === 'ArrowRight'
+      ) {
+        e.preventDefault();
+        walkKeys.add(e.code);
+        clock.getDelta();
+        requestRender();
+      }
+    };
+    const handleKeyUpWalk = (e: KeyboardEvent) => {
+      walkKeys.delete(e.code);
+    };
+
     renderer.domElement.style.cursor = 'grab';
     renderer.domElement.addEventListener('pointerdown', handlePointerDown);
     renderer.domElement.addEventListener('pointermove', handlePointerMove);
     renderer.domElement.addEventListener('pointerleave', handlePointerLeave);
     renderer.domElement.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('keydown', handleKeyDownWalk);
+    window.addEventListener('keyup', handleKeyUpWalk);
 
     const handleContextLost = (e: Event) => {
       e.preventDefault();
@@ -975,12 +1371,26 @@ export function CafeViewport({
       const w = container.clientWidth;
       const h = container.clientHeight;
       if (w <= 0 || h <= 0) return;
-      camera.aspect = w / h;
+      const aspect = w / h;
+      camera.aspect = aspect;
+      if (!isCurrentlySeated && !isWalkActive) {
+        camera.fov =
+          aspect < 0.9
+            ? THREE.MathUtils.clamp(40 + (0.9 - aspect) * 32, 40, 60)
+            : 40;
+      }
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
       renderer.setPixelRatio(
-        isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2),
+        isSoftwareGl
+          ? 1
+          : isMobileTier
+            ? Math.min(window.devicePixelRatio || 1, 1.5)
+            : Math.min(window.devicePixelRatio || 1, 2),
       );
+      if (modelRoot) {
+        renderer.render(scene, camera);
+      }
       requestRender();
     };
 
@@ -1049,16 +1459,13 @@ export function CafeViewport({
               trackedMaterials.add(mat);
               const stdMat = mat as THREE.MeshStandardMaterial;
               if ('envMapIntensity' in stdMat) {
-                stdMat.envMapIntensity = 0.42;
+                stdMat.envMapIntensity =
+                  stdMat.name === 'Japanese Clay Wall White' ? 0.1 : 0.24;
               }
               stdMat.shadowSide = THREE.FrontSide;
               enhanceMaterialTextures(stdMat, maxAnisotropy);
-              if (
-                stdMat.name === 'Light 1' ||
-                stdMat.name === 'Display' ||
-                stdMat.name === 'Procedural pearl white painted plastic'
-              ) {
-                stdMat.emissiveIntensity = 1.55;
+              if (stdMat.name === 'Light 1' || stdMat.name === 'Display') {
+                stdMat.emissiveIntensity = 1.35;
                 if (stdMat.name === 'Light 1') {
                   lampEmissiveMaterials.push(stdMat);
                 }
@@ -1145,8 +1552,9 @@ export function CafeViewport({
         transparent: true,
         alphaTest: 0.25,
         depthWrite: true,
-        roughness: 0.66,
-        metalness: 0.02,
+        roughness: 0.78,
+        metalness: 0.0,
+        envMapIntensity: 0.22,
         side: THREE.DoubleSide,
         visible: false,
       });
@@ -1196,17 +1604,63 @@ export function CafeViewport({
       scene.add(root);
 
       poses = computeCameraPoses(root, finalSize);
+      walkBounds = {
+        minX: finalBox.min.x + 0.65,
+        maxX: finalBox.max.x - 0.65,
+        minZ: finalBox.min.z + 0.65,
+        maxZ: finalBox.max.z - 0.45,
+      };
+      walkEyeY = Math.max(1.38, hostPlacement.floorY + hostPlacement.height * 0.86);
+      // Keep an invisible clickable hitbox at the desk monitor (no floating orange rings)
+      const deskTarget = poses.desk.target;
+      const monitorGroup = new THREE.Group();
+      monitorGroup.name = 'desk_monitor_hitbox';
+      monitorGroup.position.set(
+        deskTarget.x,
+        deskTarget.y + 0.14,
+        deskTarget.z,
+      );
+
+      const monitorHitGeo = new THREE.SphereGeometry(0.42, 14, 10);
+      const monitorHitMat = new THREE.MeshBasicMaterial({
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const monitorHitMesh = new THREE.Mesh(monitorHitGeo, monitorHitMat);
+      monitorHitMesh.name = 'desk_monitor_hitbox';
+      monitorGroup.add(monitorHitMesh);
+
+      scene.add(monitorGroup);
+      selectableMeshes.push(monitorHitMesh);
+      hostDisposables.push(monitorHitGeo, monitorHitMat);
+
       const initialPose = poses[activePreset] || poses.overview;
       camera.position.copy(initialPose.position);
       controls.target.copy(initialPose.target);
-      camera.fov = initialPose.fov;
+      camera.fov =
+        !initialPose.seated && camera.aspect < 0.9
+          ? THREE.MathUtils.clamp(
+              initialPose.fov + (0.9 - camera.aspect) * 38,
+              initialPose.fov,
+              66,
+            )
+          : initialPose.fov;
       camera.updateProjectionMatrix();
       configureControlsForMode(initialPose.seated);
       autoOrbitDesired = autoOrbitPropRef.current && !initialPose.seated;
       controls.autoRotate = !isSoftwareGl && autoOrbitDesired;
       controls.update();
 
-      applyMoodToScene(moodPropRef.current, lampOnPropRef.current);
+      applyMoodToScene(
+        moodPropRef.current,
+        lampOnPropRef.current,
+        timeOfDayPropRef.current,
+      );
+
+      if (walkModePropRef.current) {
+        sceneControllerRef.current?.setWalkMode(true);
+      }
 
       if (!isSoftwareGl) {
         renderer.compile(scene, camera);
@@ -1291,6 +1745,8 @@ export function CafeViewport({
         handlePointerLeave,
       );
       renderer.domElement.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('keydown', handleKeyDownWalk);
+      window.removeEventListener('keyup', handleKeyUpWalk);
       renderer.domElement.removeEventListener(
         'webglcontextlost',
         handleContextLost,
@@ -1306,6 +1762,18 @@ export function CafeViewport({
       shadowTex.dispose();
       shadowGeo.dispose();
       shadowMat.dispose();
+      plinthGlowTex.dispose();
+      plinthGlowGeo.dispose();
+      plinthGlowMat.dispose();
+      scene.remove(plinthGlowMesh);
+      bgDomeTex.dispose();
+      bgDomeGeo.dispose();
+      bgDomeMat.dispose();
+      scene.remove(bgDomeMesh);
+      dustTex.dispose();
+      dustGeo.dispose();
+      dustMat.dispose();
+      scene.remove(dustPoints);
       hostTex?.dispose();
       for (const item of hostDisposables) {
         item.dispose();
@@ -1335,11 +1803,11 @@ export function CafeViewport({
       }
       sceneControllerRef.current = null;
     };
-  }, [retryToken]);
+  }, [retryToken, lowPowerMode]);
 
   useEffect(() => {
-    sceneControllerRef.current?.applyMood(lightingMood, lampOn);
-  }, [lightingMood, lampOn]);
+    sceneControllerRef.current?.applyMood(lightingMood, lampOn, timeOfDay);
+  }, [lightingMood, lampOn, timeOfDay]);
 
   useEffect(() => {
     sceneControllerRef.current?.applyPreset(activePreset);
@@ -1354,6 +1822,10 @@ export function CafeViewport({
   }, [wireframe]);
 
   useEffect(() => {
+    sceneControllerRef.current?.setWalkMode(walkMode);
+  }, [walkMode]);
+
+  useEffect(() => {
     sceneControllerRef.current?.setHostGreeted(hostGreeted);
   }, [hostGreeted]);
 
@@ -1362,6 +1834,14 @@ export function CafeViewport({
       sceneControllerRef.current?.clearSelection();
     }
   }, [selectedPart]);
+
+  useEffect(() => {
+    if (!onRegisterCapture) return;
+    onRegisterCapture(() => sceneControllerRef.current?.captureSnapshot() ?? null);
+    return () => {
+      onRegisterCapture(null);
+    };
+  }, [onRegisterCapture]);
 
   return (
     <div

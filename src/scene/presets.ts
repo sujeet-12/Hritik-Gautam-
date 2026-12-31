@@ -7,12 +7,11 @@ import type {
 } from '../types/cafe';
 
 export const CAMERA_PRESETS: CameraPreset[] = [
-  { id: 'overview', label: 'Overview', icon: 'lucide:compass' },
+  { id: 'overview', label: 'Room', icon: 'lucide:compass' },
   { id: 'host', label: 'Hritik', icon: 'lucide:sparkles' },
   { id: 'desk', label: 'Desk', icon: 'lucide:laptop' },
   { id: 'sofa', label: 'Sofa', icon: 'lucide:sofa' },
   { id: 'chair', label: 'Chair', icon: 'lucide:armchair' },
-  { id: 'top', label: 'Top', icon: 'lucide:eye' },
 ];
 
 export const LIGHTING_MOODS: Record<LightingMoodId, LightingMood> = {

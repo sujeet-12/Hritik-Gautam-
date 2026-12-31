@@ -6,11 +6,11 @@ export type CameraPresetId =
   | 'chair'
   | 'top';
 
-export type SeatMode = 'free' | 'sofa' | 'chair';
+export type SeatMode = 'free' | 'sofa' | 'chair' | 'walk';
 
 export type SeatTarget = 'sofa' | 'chair';
 
-export type InteractiveTarget = SeatTarget | 'host';
+export type InteractiveTarget = SeatTarget | 'host' | 'monitor' | 'prop';
 
 export type LightingMoodId = 'evening' | 'golden' | 'midnight';
 

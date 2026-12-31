@@ -1,7 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Coming2027Banner } from '../components/Coming2027Banner';
+import { EvolutionSlider } from '../components/EvolutionSlider';
 import { ProjectDetailModal } from '../components/ProjectDetailModal';
 import { ProjectMediaStage } from '../components/ProjectMediaStage';
+import { ProjectReactionBar } from '../components/ProjectReactionBar';
 import { RevealTiltCard } from '../components/RevealTiltCard';
 import { WorkCarousel } from '../components/WorkCarousel';
 import {
@@ -9,6 +11,11 @@ import {
   type ProjectCategory,
   type ProjectItem,
 } from '../data/portfolioData';
+import { useSavedProjects } from '../hooks/useSavedProjects';
+import {
+  fetchAllProjectReactions,
+  type ProjectReactionSummary,
+} from '../services/portfolioBackend';
 import type { PageId } from '../types/navigation';
 import { filterProjects } from '../utils/officeLogic';
 
@@ -16,6 +23,8 @@ interface ProjectsPageProps {
   onNavigate: (page: PageId, scrollId?: string) => void;
   onLaunch3DOffice: () => void;
   onInspectImage: (src: string, title: string) => void;
+  initialProjectId?: string | null;
+  onClearInitialProject?: () => void;
 }
 
 type CategoryFilter = 'All' | ProjectCategory;
@@ -33,11 +42,58 @@ export function ProjectsPage({
   onNavigate,
   onLaunch3DOffice,
   onInspectImage,
+  initialProjectId,
+  onClearInitialProject,
 }: ProjectsPageProps) {
   const [selectedCategory, setSelectedCategory] =
     useState<CategoryFilter>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [activeProject, setActiveProject] = useState<ProjectItem | null>(null);
+  const [reactionsMap, setReactionsMap] = useState<
+    Record<string, ProjectReactionSummary>
+  >({});
+  const { isSaved, toggleSaved } = useSavedProjects();
+
+  useEffect(() => {
+    let active = true;
+    fetchAllProjectReactions()
+      .then((map) => {
+        if (active) setReactionsMap(map);
+      })
+      .catch(() => {
+        // Keep zero counts gracefully when offline or rules are unavailable
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!initialProjectId) return;
+    const found = FEATURED_PROJECTS.find((p) => p.id === initialProjectId);
+    if (found) {
+      setActiveProject(found);
+      onClearInitialProject?.();
+    }
+  }, [initialProjectId, onClearInitialProject]);
+
+  const handleOpenProject = (project: ProjectItem) => {
+    setActiveProject(project);
+    window.history.replaceState(
+      null,
+      '',
+      `#/projects/${encodeURIComponent(project.id)}`,
+    );
+  };
+
+  const handleCloseProject = () => {
+    setActiveProject(null);
+    window.history.replaceState(null, '', '#/projects');
+  };
+
+  const handleReactionChange = (summary: ProjectReactionSummary) => {
+    setReactionsMap((prev) => ({ ...prev, [summary.projectId]: summary }));
+  };
 
   const filteredProjects = useMemo(
     () => filterProjects(FEATURED_PROJECTS, selectedCategory, searchQuery),
@@ -59,7 +115,7 @@ export function ProjectsPage({
 
   const openProjectById = (projectId: string) => {
     const found = FEATURED_PROJECTS.find((p) => p.id === projectId);
-    if (found) setActiveProject(found);
+    if (found) handleOpenProject(found);
   };
 
   return (
@@ -84,46 +140,84 @@ export function ProjectsPage({
         </button>
       </div>
 
-      {/* Header */}
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 animate-fade-up">
-        <div>
-          <div className="text-xs font-bold tracking-wide text-orange-600">
-            Original Projects &amp; Sololearn Archive ·{' '}
-            <span className="font-mono-tabular">{FEATURED_PROJECTS.length}</span>{' '}
-            Builds
+      {/* Elevated Studio Header */}
+      <section className="rounded-3xl card-mesh-dark text-white border border-white/10 p-6 sm:p-8 shadow-xl overflow-hidden relative animate-fade-up">
+        <div
+          aria-hidden="true"
+          className="absolute top-0 left-0 right-0 h-1.5 bg-orange-gradient-warm"
+        />
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6">
+          <div>
+            <div className="inline-flex items-center gap-1.5 text-xs font-bold tracking-wide text-orange-400">
+              <iconify-icon icon="lucide:smartphone" width="14" height="14" />
+              <span>
+                Original Builds &amp; Android Showcase ·{' '}
+                <span className="font-mono-tabular">{FEATURED_PROJECTS.length}</span>{' '}
+                Projects
+              </span>
+            </div>
+            <h1
+              className="font-display mt-2 text-3xl sm:text-4xl font-bold tracking-tight text-white"
+              style={{ textWrap: 'balance' }}
+            >
+              Real web builds, UI contests &amp;{' '}
+              <span className="text-orange-gradient-light">my 3D office.</span>
+            </h1>
+            <p className="mt-3 text-sm sm:text-base text-[#C8C2B8] max-w-2xl">
+              Every mobile and web project is framed inside realistic Android phone
+              mockups—straight from my Blender 3D Office to Sololearn web and
+              Python builds.
+            </p>
           </div>
-          <h1
-            className="font-display mt-2 text-3xl sm:text-4xl font-bold tracking-tight text-[#1C1917]"
-            style={{ textWrap: 'balance' }}
-          >
-            Real web builds, UI contests &amp;{' '}
-            <span className="text-orange-gradient">my 3D office.</span>
-          </h1>
-          <p className="mt-3 text-sm sm:text-base text-[#57534E] max-w-2xl">
-            Every project below is an authentic build—from my standalone Blender
-            3D Office to my latest Sololearn web and Python creations. Search by
-            name, stack (web / py), or locked status.
-          </p>
-        </div>
 
-        {/* Search Input */}
-        <div className="relative w-full lg:w-72 shrink-0">
-          <label htmlFor="project-search" className="sr-only">
-            Search projects
-          </label>
-          <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#78716C] pointer-events-none">
-            <iconify-icon icon="lucide:search" width="16" height="16" />
-          </span>
-          <input
-            id="project-search"
-            type="search"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search CodeCanvas, py, locked..."
-            className="w-full rounded-xl bg-white border border-[#1C1917]/15 pl-10 pr-4 py-2.5 text-sm text-[#1C1917] placeholder:text-[#78716C] focus:outline-2 focus:outline-orange-500"
-          />
+          <div className="w-full lg:w-80 space-y-3 shrink-0">
+            <div className="grid grid-cols-3 gap-2">
+              <div className="rounded-2xl bg-[#1A1822] border border-white/10 px-3 py-2 text-center">
+                <div className="font-display font-mono-tabular text-lg font-bold text-orange-400">
+                  {FEATURED_PROJECTS.length}
+                </div>
+                <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                  Builds
+                </div>
+              </div>
+              <div className="rounded-2xl bg-[#1A1822] border border-white/10 px-3 py-2 text-center">
+                <div className="font-display font-mono-tabular text-lg font-bold text-white">
+                  {FEATURED_PROJECTS.filter((p) => p.isShowcase || p.isLive3D).length}
+                </div>
+                <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                  Showcase
+                </div>
+              </div>
+              <div className="rounded-2xl bg-[#1A1822] border border-white/10 px-3 py-2 text-center">
+                <div className="font-display font-mono-tabular text-lg font-bold text-amber-400">
+                  9+ yr
+                </div>
+                <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                  Streak
+                </div>
+              </div>
+            </div>
+
+            {/* Search Input */}
+            <div className="relative w-full">
+              <label htmlFor="project-search" className="sr-only">
+                Search projects
+              </label>
+              <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none">
+                <iconify-icon icon="lucide:search" width="16" height="16" />
+              </span>
+              <input
+                id="project-search"
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search CodeCanvas, py, locked..."
+                className="w-full rounded-xl bg-[#0A0A0D] border border-white/15 pl-10 pr-4 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:outline-2 focus:outline-orange-500"
+              />
+            </div>
+          </div>
         </div>
-      </div>
+      </section>
 
       {/* Category Filter Tabs + Count */}
       <div className="mt-6 flex flex-wrap items-center justify-between gap-4">
@@ -175,11 +269,12 @@ export function ProjectsPage({
 
       {/* Featured Slide Carousel (unfiltered view) */}
       {isUnfiltered && (
-        <div className="mt-8">
+        <div className="mt-8 space-y-8">
           <WorkCarousel
             onInspectImage={onInspectImage}
             onOpenProject={openProjectById}
           />
+          <EvolutionSlider />
         </div>
       )}
 
@@ -241,7 +336,7 @@ export function ProjectsPage({
                   sheenTone="dark"
                   data-testid="project-card"
                   outerClassName="md:col-span-2"
-                  className="overflow-hidden rounded-3xl bg-[#111015] text-[#F7F5F0] border border-white/10 p-6 sm:p-8 lg:p-10 shadow-xl"
+                  className="overflow-hidden rounded-3xl card-mesh-dark text-[#F7F5F0] border border-white/12 p-6 sm:p-8 lg:p-10 shadow-xl"
                 >
                   <div
                     aria-hidden="true"
@@ -309,7 +404,33 @@ export function ProjectsPage({
                         </button>
                         <button
                           type="button"
-                          onClick={() => setActiveProject(project)}
+                          onClick={() => toggleSaved(project.id)}
+                          aria-label={
+                            isSaved(project.id)
+                              ? `Remove ${project.title} from saved tray`
+                              : `Save ${project.title} to compare tray`
+                          }
+                          aria-pressed={isSaved(project.id)}
+                          className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-bold rounded-xl border transition-all cursor-pointer ${
+                            isSaved(project.id)
+                              ? 'bg-orange-500/20 border-orange-400 text-orange-300'
+                              : 'bg-white/8 border-white/15 text-[#D6D1C7] hover:bg-white/15 hover:text-white'
+                          }`}
+                        >
+                          <iconify-icon
+                            icon={
+                              isSaved(project.id)
+                                ? 'lucide:bookmark-check'
+                                : 'lucide:bookmark'
+                            }
+                            width="14"
+                            height="14"
+                          />
+                          <span>{isSaved(project.id) ? 'Saved' : 'Save'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenProject(project)}
                           aria-label={`View details for ${project.title}`}
                           className="inline-flex items-center gap-1 px-3.5 py-2.5 text-xs font-bold rounded-xl text-[#D6D1C7] hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
                         >
@@ -391,7 +512,7 @@ export function ProjectsPage({
                   maxTilt={3}
                   sheenTone="warm"
                   data-testid="project-card"
-                  className="h-full overflow-hidden rounded-3xl bg-white border border-[#1C1917]/10 p-5 sm:p-6 flex flex-col justify-between gap-5 hover:border-orange-400/70 hover:shadow-xl"
+                  className="h-full overflow-hidden rounded-3xl card-mesh-warm card-playful border border-[#1C1917]/10 p-5 sm:p-6 flex flex-col justify-between gap-5"
                 >
                   <div>
                     <ProjectMediaStage
@@ -453,8 +574,60 @@ export function ProjectsPage({
                     </p>
                   </div>
 
-                  <div className="pt-3 border-t border-[#1C1917]/10 flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-semibold text-[#6A645B]">
+                  <div className="pt-3 border-t border-[#1C1917]/10 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <ProjectReactionBar
+                        projectId={project.id}
+                        initialSummary={reactionsMap[project.id]}
+                        onSummaryChange={handleReactionChange}
+                        compact
+                      />
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => toggleSaved(project.id)}
+                          aria-label={
+                            isSaved(project.id)
+                              ? `Remove ${project.title} from saved tray`
+                              : `Save ${project.title} to compare tray`
+                          }
+                          aria-pressed={isSaved(project.id)}
+                          className={`w-8 h-8 rounded-xl border inline-flex items-center justify-center p-0 shrink-0 transition-all cursor-pointer ${
+                            isSaved(project.id)
+                              ? 'bg-orange-gradient border-orange-700 text-white'
+                              : 'bg-[#FAF8F4] border-[#1C1917]/12 text-[#57534E] hover:border-orange-400 hover:text-orange-600'
+                          }`}
+                        >
+                          <iconify-icon
+                            icon={
+                              isSaved(project.id)
+                                ? 'lucide:bookmark-check'
+                                : 'lucide:bookmark'
+                            }
+                            width="14"
+                            height="14"
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenProject(project)}
+                          aria-label={`View details for ${project.title}`}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-xl bg-[#FAF8F4] border border-[#1C1917]/12 text-[#1C1917] hover:bg-orange-600 hover:text-white hover:border-orange-600 transition-all cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <span>
+                            {project.gallery && project.gallery.length > 1
+                              ? `All ${project.gallery.length} Screens`
+                              : 'Details'}
+                          </span>
+                          <iconify-icon
+                            icon="lucide:arrow-up-right"
+                            width="13"
+                            height="13"
+                          />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] font-semibold text-[#6A645B]">
                       {project.tools.map((tool, idx) => (
                         <span
                           key={tool}
@@ -467,24 +640,6 @@ export function ProjectsPage({
                         </span>
                       ))}
                     </div>
-
-                    <button
-                      type="button"
-                      onClick={() => setActiveProject(project)}
-                      aria-label={`View details for ${project.title}`}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-xl bg-[#FAF8F4] border border-[#1C1917]/12 text-[#1C1917] hover:bg-orange-600 hover:text-white hover:border-orange-600 transition-all cursor-pointer whitespace-nowrap shrink-0"
-                    >
-                      <span>
-                        {project.gallery && project.gallery.length > 1
-                          ? `All ${project.gallery.length} Screens`
-                          : 'Details'}
-                      </span>
-                      <iconify-icon
-                        icon="lucide:arrow-up-right"
-                        width="13"
-                        height="13"
-                      />
-                    </button>
                   </div>
                 </RevealTiltCard>
               ),
@@ -523,7 +678,7 @@ export function ProjectsPage({
                 maxTilt={3.6}
                 sheenTone="warm"
                 data-testid="project-card"
-                className="h-full overflow-hidden rounded-3xl bg-white border border-[#1C1917]/10 p-5 flex flex-col justify-between gap-4 hover:border-orange-400/70 hover:shadow-lg"
+                className="h-full overflow-hidden rounded-3xl card-mesh-ember card-playful border border-[#1C1917]/10 p-5 flex flex-col justify-between gap-4"
               >
                 <div>
                   <div className="flex items-center justify-between gap-2">
@@ -542,12 +697,39 @@ export function ProjectsPage({
                       />
                       <span>{project.stackTag}</span>
                     </span>
-                    <iconify-icon
-                      icon="simple-icons:sololearn"
-                      width="13"
-                      height="13"
-                      className="text-[#A8A29E]"
-                    />
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => toggleSaved(project.id)}
+                        aria-label={
+                          isSaved(project.id)
+                            ? `Remove ${project.title} from saved tray`
+                            : `Save ${project.title} to compare tray`
+                        }
+                        aria-pressed={isSaved(project.id)}
+                        className={`w-7 h-7 rounded-lg border inline-flex items-center justify-center p-0 shrink-0 transition-all cursor-pointer ${
+                          isSaved(project.id)
+                            ? 'bg-orange-gradient border-orange-700 text-white'
+                            : 'bg-[#FAF8F4] border-[#1C1917]/10 text-[#6A645B] hover:border-orange-400 hover:text-orange-600'
+                        }`}
+                      >
+                        <iconify-icon
+                          icon={
+                            isSaved(project.id)
+                              ? 'lucide:bookmark-check'
+                              : 'lucide:bookmark'
+                          }
+                          width="13"
+                          height="13"
+                        />
+                      </button>
+                      <iconify-icon
+                        icon="simple-icons:sololearn"
+                        width="13"
+                        height="13"
+                        className="text-[#A8A29E]"
+                      />
+                    </div>
                   </div>
 
                   <h3 className="font-display mt-3 text-base font-bold text-[#1C1917] leading-snug">
@@ -582,7 +764,7 @@ export function ProjectsPage({
                   </span>
                   <button
                     type="button"
-                    onClick={() => setActiveProject(project)}
+                    onClick={() => handleOpenProject(project)}
                     aria-label={`View details for ${project.title}`}
                     className="inline-flex items-center gap-1 font-bold text-[#1C1917] hover:text-orange-600 transition-colors cursor-pointer shrink-0"
                   >
@@ -612,9 +794,13 @@ export function ProjectsPage({
       {/* Reusable Project Detail Modal */}
       <ProjectDetailModal
         project={activeProject}
-        onClose={() => setActiveProject(null)}
+        onClose={handleCloseProject}
         onLaunch3DOffice={onLaunch3DOffice}
         onInspectImage={onInspectImage}
+        initialReaction={
+          activeProject ? reactionsMap[activeProject.id] : undefined
+        }
+        onReactionChange={handleReactionChange}
       />
     </div>
   );

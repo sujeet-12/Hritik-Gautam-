@@ -1,16 +1,30 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { AchievementsModal, AchievementToast } from './components/AchievementsModal';
+import { AnimatedCounter } from './components/AnimatedCounter';
 import { BrandLogo, type BrandLogoId } from './components/BrandLogo';
 import { CafeShowcaseCard } from './components/CafeShowcaseCard';
 import { Coming2027Banner } from './components/Coming2027Banner';
+import { CommandPalette } from './components/CommandPalette';
+import { CurtainLoader } from './components/CurtainLoader';
+import { GuestbookSection } from './components/GuestbookSection';
 import { HeroFloatingShowcase } from './components/HeroFloatingShowcase';
+import { HireWizardModal } from './components/HireWizardModal';
 import { LearningDataBoard } from './components/LearningDataBoard';
 import { LearningsAccordion } from './components/LearningsAccordion';
+import { LiveStudioActivityModal } from './components/LiveStudioActivityModal';
+import { LoginPromptModal } from './components/LoginPromptModal';
 import { MarqueeRibbon } from './components/MarqueeRibbon';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { OwnerDashboardModal } from './components/OwnerDashboardModal';
 import { ProjectDetailModal } from './components/ProjectDetailModal';
 import { ProjectMediaStage } from './components/ProjectMediaStage';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { RevealTiltCard } from './components/RevealTiltCard';
+import { SavedProjectsModal } from './components/SavedProjectsModal';
+import { ScrollProgressBar } from './components/ScrollProgressBar';
 import { ScrollReveal } from './components/ScrollReveal';
 import { WorkCarousel } from './components/WorkCarousel';
+import { useFirebase } from './context/FirebaseProvider';
 import {
   CERTIFICATES,
   FEATURED_PROJECTS,
@@ -19,12 +33,56 @@ import {
   type ProjectItem,
 } from './data/portfolioData';
 import { useAnimatedPresence } from './hooks/useAnimatedPresence';
+import { useSavedProjects } from './hooks/useSavedProjects';
 import { AboutPage } from './pages/AboutPage';
+import { ArcadePage } from './pages/ArcadePage';
 import { CertificatesPage } from './pages/CertificatesPage';
+import { DevlogPage } from './pages/DevlogPage';
 import { ProjectsPage } from './pages/ProjectsPage';
+import { ResumePage } from './pages/ResumePage';
 import { TermsPage } from './pages/TermsPage';
+import {
+  fetchAllProjectReactions,
+  fetchRecentPresenceCount,
+  heartbeatPresence,
+  submitContactMessage,
+  subscribeUnreadContactCount,
+  type ProjectReactionSummary,
+} from './services/portfolioBackend';
 import type { PageId } from './types/navigation';
-import { parsePageFromHash } from './utils/officeLogic';
+import {
+  ACHIEVEMENTS,
+  readUnlockedAchievements,
+  recordVisitedPage,
+  subscribeAchievementUnlocks,
+  type AchievementDef,
+  type AchievementId,
+} from './utils/achievements';
+import {
+  detectHorizontalSwipe,
+  parseItemSlugFromHash,
+  wrapGalleryIndex,
+} from './utils/officeLogic';
+import { soundEngine } from './utils/soundEngine';
+
+function getOrCreatePresenceSessionId(): string {
+  const key = 'hg_presence_sid_v1';
+  try {
+    const existing = window.sessionStorage.getItem(key);
+    if (existing && /^[a-zA-Z0-9_-]{8,64}$/.test(existing)) {
+      return existing;
+    }
+    const randomPart =
+      typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID().replace(/-/g, '')
+        : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 14)}`;
+    const next = `sid_${randomPart}`.slice(0, 48);
+    window.sessionStorage.setItem(key, next);
+    return next;
+  } catch {
+    return `sid_${Date.now().toString(36)}fallback`;
+  }
+}
 
 const FEATURED_BRANDS: {
   id: BrandLogoId;
@@ -142,34 +200,106 @@ const SKILL_CATEGORIES = [
   },
 ];
 
-const NAV_ITEMS: { id: PageId; label: string }[] = [
+const PRIMARY_NAV_ITEMS: { id: PageId; label: string }[] = [
   { id: 'home', label: 'Home' },
   { id: 'about', label: 'About' },
   { id: 'projects', label: 'Projects' },
   { id: 'certificates', label: 'Certificates' },
+];
+
+const MORE_NAV_ITEMS: {
+  id: PageId;
+  label: string;
+  desc: string;
+  icon: string;
+}[] = [
+  {
+    id: 'devlog',
+    label: 'Devlog',
+    desc: 'Build notes & updates',
+    icon: 'lucide:book-open',
+  },
+  {
+    id: 'arcade',
+    label: 'Arcade',
+    desc: 'Mini-games & leaderboard',
+    icon: 'lucide:gamepad-2',
+  },
+  {
+    id: 'resume',
+    label: 'Resume / CV',
+    desc: 'Printable CV with PDF export',
+    icon: 'lucide:file-text',
+  },
+  {
+    id: 'terms',
+    label: 'Terms & License',
+    desc: 'CC0 open repository details',
+    icon: 'lucide:scale',
+  },
+];
+
+const NAV_ITEMS: { id: PageId; label: string }[] = [
+  ...PRIMARY_NAV_ITEMS,
+  { id: 'devlog', label: 'Devlog' },
+  { id: 'arcade', label: 'Arcade' },
+  { id: 'resume', label: 'Resume' },
   { id: 'terms', label: 'Terms' },
 ];
 
 export function App() {
-  const [page, setPage] = useState<PageId>(() =>
-    parsePageFromHash(window.location.hash),
+  const { isAdmin } = useFirebase();
+  const [page, setPage] = useState<PageId>(
+    () => parseItemSlugFromHash(window.location.hash).page,
+  );
+  const [deepLinkItemId, setDeepLinkItemId] = useState<string | null>(
+    () => parseItemSlugFromHash(window.location.hash).itemId,
   );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [badgesOpen, setBadgesOpen] = useState(false);
+  const [unlockedBadges, setUnlockedBadges] = useState<AchievementId[]>(() =>
+    readUnlockedAchievements(),
+  );
+  const [toastBadge, setToastBadge] = useState<AchievementDef | null>(null);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const [activePhaseId, setActivePhaseId] = useState<string>(
     JOURNEY_PHASES[0].id,
   );
   const [officeExpanded, setOfficeExpanded] = useState(false);
+  const [officeForceLoad, setOfficeForceLoad] = useState(false);
   const [activeProject, setActiveProject] = useState<ProjectItem | null>(null);
+  const [reactionsMap, setReactionsMap] = useState<
+    Record<string, ProjectReactionSummary>
+  >({});
+  const [inboxOpen, setInboxOpen] = useState(false);
+  const [unreadInboxCount, setUnreadInboxCount] = useState(0);
+  const [savedTrayOpen, setSavedTrayOpen] = useState(false);
+  const [activityOpen, setActivityOpen] = useState(false);
+  const [hireWizardOpen, setHireWizardOpen] = useState(false);
+  const [activeVisitors, setActiveVisitors] = useState(0);
+  const [uiSfxOn, setUiSfxOn] = useState<boolean>(() =>
+    soundEngine.isUiSfxEnabled(),
+  );
+  const { savedIds, removeSaved, clearSaved } = useSavedProjects();
+  const [lightboxTouch, setLightboxTouch] = useState<{ x: number; y: number } | null>(null);
   const [lightbox, setLightbox] = useState<{
     src: string;
     title: string;
+    items?: { src: string; title: string }[];
+    index?: number;
   } | null>(null);
   const [cachedLightbox, setCachedLightbox] = useState<{
     src: string;
     title: string;
+    items?: { src: string; title: string }[];
+    index?: number;
   } | null>(null);
   const [emailCopied, setEmailCopied] = useState(false);
   const [contactSubmitted, setContactSubmitted] = useState(false);
+  const [contactSending, setContactSending] = useState(false);
+  const [contactError, setContactError] = useState<string | null>(null);
   const [senderName, setSenderName] = useState('');
   const [senderEmail, setSenderEmail] = useState('');
   const [projectTopic, setProjectTopic] = useState('UI/UX Design');
@@ -185,13 +315,111 @@ export function App() {
     }
   }, [lightbox]);
 
+  useEffect(() => {
+    recordVisitedPage(page);
+  }, [page]);
+
+  useEffect(() => {
+    let timer: number | undefined;
+    const unsubscribe = subscribeAchievementUnlocks(
+      (def) => {
+        setToastBadge(def);
+        if (timer) window.clearTimeout(timer);
+        timer = window.setTimeout(() => setToastBadge(null), 4200);
+      },
+      (ids) => setUnlockedBadges(ids),
+    );
+    return () => {
+      unsubscribe();
+      if (timer) window.clearTimeout(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    const onShortcut = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setMoreMenuOpen(false);
+        setMobileMenuOpen(false);
+        setSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onShortcut);
+    return () => window.removeEventListener('keydown', onShortcut);
+  }, []);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        moreMenuRef.current &&
+        !moreMenuRef.current.contains(e.target as Node)
+      ) {
+        setMoreMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [moreMenuOpen]);
+
+  useEffect(() => {
+    if (!isAdmin) {
+      setUnreadInboxCount(0);
+      return;
+    }
+    return subscribeUnreadContactCount(setUnreadInboxCount);
+  }, [isAdmin]);
+
+  useEffect(() => {
+    const sid = getOrCreatePresenceSessionId();
+    void heartbeatPresence(sid, page).then(() => {
+      void fetchRecentPresenceCount().then(setActiveVisitors);
+    });
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void heartbeatPresence(sid, page).then(() => {
+          void fetchRecentPresenceCount().then(setActiveVisitors);
+        });
+      }
+    }, 150_000);
+    return () => window.clearInterval(intervalId);
+  }, [page]);
+
+  const handleToggleUiSfx = useCallback(() => {
+    const next = soundEngine.toggleUiSfx();
+    setUiSfxOn(next);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    fetchAllProjectReactions()
+      .then((map) => {
+        if (active) setReactionsMap(map);
+      })
+      .catch(() => {
+        // Keep zero counts gracefully if offline
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleReactionChange = useCallback((summary: ProjectReactionSummary) => {
+    setReactionsMap((prev) => ({ ...prev, [summary.projectId]: summary }));
+  }, []);
+
   const activePhase =
     JOURNEY_PHASES.find((phase) => phase.id === activePhaseId) ||
     JOURNEY_PHASES[0];
 
   const navigateTo = useCallback((targetPage: PageId, scrollId?: string) => {
+    if (targetPage !== page) {
+      soundEngine.playSfx('nav');
+    }
     setPage(targetPage);
+    setDeepLinkItemId(null);
     setMobileMenuOpen(false);
+    setMoreMenuOpen(false);
 
     if (targetPage === 'home' && !scrollId) {
       window.history.replaceState(null, '', '#top');
@@ -215,12 +443,14 @@ export function App() {
         el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
     }, 60);
-  }, []);
+  }, [page]);
 
   const launch3DOffice = useCallback(() => {
     setMobileMenuOpen(false);
+    setOfficeForceLoad(true);
     if (page !== 'home') {
       setPage('home');
+      setDeepLinkItemId(null);
       window.history.replaceState(null, '', '#office-world');
       window.setTimeout(() => {
         setOfficeExpanded(true);
@@ -232,9 +462,14 @@ export function App() {
 
   useEffect(() => {
     const onHashChange = () => {
-      const next = parsePageFromHash(window.location.hash);
-      setPage(next);
-      if (window.location.hash.startsWith('#/') || window.location.hash === '' || window.location.hash === '#') {
+      const next = parseItemSlugFromHash(window.location.hash);
+      setPage(next.page);
+      setDeepLinkItemId(next.itemId);
+      if (
+        window.location.hash.startsWith('#/') ||
+        window.location.hash === '' ||
+        window.location.hash === '#'
+      ) {
         window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
       }
     };
@@ -242,26 +477,68 @@ export function App() {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
+  const openImageWithGallery = useCallback((src: string, title: string) => {
+    const certItems = CERTIFICATES.filter((c) => Boolean(c.image)).map((c) => ({
+      src: c.image!,
+      title: `${c.title} — ${c.issuer} (${c.credentialId})`,
+    }));
+    const matchIdx = certItems.findIndex((item) => item.src === src);
+    if (matchIdx >= 0) {
+      setLightbox({ src, title, items: certItems, index: matchIdx });
+      return;
+    }
+    setLightbox({ src, title });
+  }, []);
+
+  const stepLightbox = useCallback((delta: number) => {
+    setLightbox((prev) => {
+      if (!prev || !prev.items || prev.items.length <= 1) return prev;
+      const nextIdx = wrapGalleryIndex(prev.index ?? 0, delta, prev.items.length);
+      const nextItem = prev.items[nextIdx];
+      return { src: nextItem.src, title: nextItem.title, items: prev.items, index: nextIdx };
+    });
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (lightbox && lightbox.items && lightbox.items.length > 1) {
+        if (e.key === 'ArrowRight') {
+          stepLightbox(1);
+          return;
+        }
+        if (e.key === 'ArrowLeft') {
+          stepLightbox(-1);
+          return;
+        }
+      }
       if (e.key !== 'Escape') return;
       if (lightbox) {
         setLightbox(null);
         return;
       }
       if (
+        searchOpen ||
+        badgesOpen ||
         document.querySelector('[aria-labelledby="chair-passcode-title"]') ||
         document.querySelector('[aria-labelledby="host-welcome-title"]') ||
-        document.querySelector('[aria-labelledby="project-modal-title"]')
+        document.querySelector('[aria-labelledby="office-monitor-title"]') ||
+        document.querySelector('[aria-labelledby="secret-reward-title"]') ||
+        document.querySelector('[aria-labelledby="project-modal-title"]') ||
+        document.querySelector('[aria-labelledby="owner-inbox-title"]') ||
+        document.querySelector('[aria-labelledby="achievements-modal-title"]') ||
+        document.querySelector('[aria-labelledby="devlog-reader-title"]') ||
+        document.querySelector('[aria-labelledby="ios-install-title"]') ||
+        document.querySelector('[aria-labelledby="login-prompt-title"]')
       ) {
         return;
       }
-      if (officeExpanded) setOfficeExpanded(false);
+      if (moreMenuOpen) setMoreMenuOpen(false);
+      else if (officeExpanded) setOfficeExpanded(false);
       else if (mobileMenuOpen) setMobileMenuOpen(false);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [lightbox, officeExpanded, mobileMenuOpen]);
+  }, [badgesOpen, lightbox, mobileMenuOpen, moreMenuOpen, officeExpanded, searchOpen, stepLightbox]);
 
   const handleCopyEmail = async () => {
     try {
@@ -273,42 +550,73 @@ export function App() {
     }
   };
 
-  const handleContactSubmit = (e: FormEvent) => {
+  const handleContactSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    setContactError(null);
+    setContactSubmitted(false);
     if (!senderName.trim() || !senderEmail.trim() || !messageText.trim()) return;
-    setContactSubmitted(true);
-    setSenderName('');
-    setSenderEmail('');
-    setMessageText('');
+    setContactSending(true);
+    try {
+      await submitContactMessage({
+        name: senderName,
+        email: senderEmail,
+        topic: projectTopic,
+        message: messageText,
+      });
+      setContactSubmitted(true);
+      setSenderName('');
+      setSenderEmail('');
+      setMessageText('');
+    } catch (error) {
+      const msg =
+        error instanceof Error && !error.message.startsWith('{')
+          ? error.message
+          : 'Could not save your message right now. Please email sujeetgau12@gmail.com directly.';
+      setContactError(msg);
+    } finally {
+      setContactSending(false);
+    }
   };
 
   const scrollToOffice = () => {
+    setOfficeForceLoad(true);
     navigateTo('home', 'office-world');
   };
 
+  const clearDeepLinkItem = useCallback(() => setDeepLinkItemId(null), []);
+
   return (
     <div className="min-h-screen bg-[#F7F5F0] text-[#1C1917] flex flex-col">
+      {/* Orange Gradient Curtain Reveal Loader */}
+      <CurtainLoader />
+
       {/* Top Bar Contract (3 zones, 5 concise links, single-line) */}
-      <header className="sticky top-0 z-40 bg-[#F7F5F0]/95 backdrop-blur-sm border-b border-[#1C1917]/10">
-        <div className="max-w-[1280px] mx-auto px-6 py-3.5 flex items-center justify-between gap-6">
+      <header className="sticky top-0 z-40 bg-[#F7F5F0]/95 backdrop-blur-sm border-b border-[#1C1917]/10 overflow-x-clip">
+        <ScrollProgressBar />
+        <div
+          key={`sheen-${page}`}
+          aria-hidden="true"
+          className="pointer-events-none absolute bottom-0 left-0 right-0 h-[2px] bg-orange-gradient-warm animate-route-sheen"
+        />
+        <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-3 sm:py-3.5 flex items-center justify-between gap-2 sm:gap-6">
           <button
             type="button"
             onClick={() => navigateTo('home')}
-            className="flex items-center gap-2.5 text-left cursor-pointer shrink-0 group"
+            className="flex items-center gap-2 sm:gap-2.5 text-left cursor-pointer shrink-0 group"
           >
-            <span className="w-9 h-9 rounded-xl bg-orange-gradient border-b-3 border-orange-900 text-white inline-flex items-center justify-center font-display font-bold text-base group-hover:-translate-y-0.5 transition-transform shadow-sm shadow-orange-600/25">
+            <span className="brand-tile-animate w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-orange-gradient border-b-3 border-orange-900 text-white inline-flex items-center justify-center font-display font-bold text-sm sm:text-base shadow-sm shadow-orange-600/25">
               H
             </span>
-            <span className="font-display text-lg font-bold tracking-tight text-[#1C1917] whitespace-nowrap">
+            <span className="font-display text-base sm:text-lg font-bold tracking-tight brand-text-shimmer whitespace-nowrap">
               Hritik Gautam
             </span>
           </button>
 
           <nav
-            className="hidden md:flex items-center gap-2 text-sm font-bold text-[#57534E]"
+            className="hidden md:flex items-center gap-1.5 text-sm font-bold text-[#57534E]"
             aria-label="Primary navigation"
           >
-            {NAV_ITEMS.map((item) => {
+            {PRIMARY_NAV_ITEMS.map((item) => {
               const active = page === item.id;
               return (
                 <button
@@ -326,19 +634,206 @@ export function App() {
                 </button>
               );
             })}
+
+            <div className="relative" ref={moreMenuRef}>
+              <button
+                type="button"
+                aria-expanded={moreMenuOpen}
+                aria-haspopup="menu"
+                onClick={() => setMoreMenuOpen((prev) => !prev)}
+                className={`inline-flex items-center gap-1 px-3.5 py-1.5 rounded-xl transition-all cursor-pointer whitespace-nowrap ${
+                  MORE_NAV_ITEMS.some((i) => i.id === page) || moreMenuOpen
+                    ? 'bg-orange-50 text-orange-700'
+                    : 'hover:text-[#1C1917] hover:bg-white/75'
+                }`}
+              >
+                <span>More</span>
+                <iconify-icon
+                  icon="lucide:chevron-down"
+                  width="14"
+                  height="14"
+                  className={`transition-transform duration-200 ${moreMenuOpen ? 'rotate-180' : ''}`}
+                />
+              </button>
+
+              {moreMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute left-0 top-[calc(100%+10px)] w-72 rounded-2xl bg-white border border-[#1C1917]/12 shadow-xl p-2 space-y-0.5 z-50 animate-modal-in"
+                >
+                  {MORE_NAV_ITEMS.map((item) => {
+                    const active = page === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => navigateTo(item.id)}
+                        className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-left transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-orange-gradient text-white'
+                            : 'hover:bg-[#FAF8F4] text-[#1C1917]'
+                        }`}
+                      >
+                        <span
+                          className={`w-8 h-8 rounded-lg inline-flex items-center justify-center shrink-0 ${
+                            active
+                              ? 'bg-white/20 text-white'
+                              : 'bg-[#F2EEE6] text-orange-600'
+                          }`}
+                        >
+                          <iconify-icon icon={item.icon} width="15" height="15" />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold leading-tight">
+                            {item.label}
+                          </div>
+                          <div
+                            className={`text-[11px] truncate ${
+                              active ? 'text-orange-100' : 'text-[#6A645B]'
+                            }`}
+                          >
+                            {item.desc}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+
+                  <div className="my-1 border-t border-[#1C1917]/8" />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      setBadgesOpen(true);
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-left hover:bg-[#FAF8F4] text-[#1C1917] transition-colors cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2.5 text-xs font-bold">
+                      <iconify-icon
+                        icon="lucide:trophy"
+                        width="14"
+                        height="14"
+                        className="text-orange-600"
+                      />
+                      <span>Explorer Badges</span>
+                    </span>
+                    <span className="font-mono-tabular text-[11px] font-bold text-orange-600">
+                      {unlockedBadges.length}/{ACHIEVEMENTS.length}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      setActivityOpen(true);
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-left hover:bg-[#FAF8F4] text-[#1C1917] transition-colors cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2.5 text-xs font-bold">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse mx-0.5" />
+                      <span>Live Studio Pulse</span>
+                    </span>
+                    <span className="font-mono-tabular text-[11px] font-bold text-emerald-700">
+                      {activeVisitors} online
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={handleToggleUiSfx}
+                    className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-left hover:bg-[#FAF8F4] text-[#1C1917] transition-colors cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2.5 text-xs font-bold">
+                      <iconify-icon
+                        icon={uiSfxOn ? 'lucide:volume-2' : 'lucide:volume-x'}
+                        width="14"
+                        height="14"
+                        className="text-orange-600"
+                      />
+                      <span>UI Sound Effects</span>
+                    </span>
+                    <span className="font-mono-tabular text-[11px] font-bold text-[#6A645B]">
+                      {uiSfxOn ? 'On' : 'Off'}
+                    </span>
+                  </button>
+
+                  <PWAInstallButton
+                    variant="menu"
+                    onAction={() => setMoreMenuOpen(false)}
+                  />
+                </div>
+              )}
+            </div>
           </nav>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setMoreMenuOpen(false);
+                setMobileMenuOpen(false);
+                setSearchOpen(true);
+              }}
+              aria-label="Open quick search"
+              className="inline-flex items-center justify-center gap-1.5 w-9 h-9 sm:w-auto sm:h-auto sm:px-2.5 xl:px-3 sm:py-2 text-xs font-bold rounded-xl bg-white border border-[#1C1917]/15 text-[#57534E] hover:text-[#1C1917] hover:border-orange-400 transition-all cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <iconify-icon icon="lucide:search" width="14" height="14" />
+              <span className="hidden xl:inline text-[11px] font-mono-tabular text-[#78716C]">
+                ⌘K
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleToggleUiSfx}
+              aria-label={uiSfxOn ? 'Mute UI sound effects' : 'Enable UI sound effects'}
+              title={uiSfxOn ? 'UI SFX On' : 'UI SFX Off'}
+              className="hidden lg:inline-flex items-center justify-center w-9 h-9 p-0 text-xs font-bold rounded-xl bg-white border border-[#1C1917]/15 text-[#57534E] hover:text-[#1C1917] hover:border-orange-400 transition-all cursor-pointer shrink-0"
+            >
+              <iconify-icon
+                icon={uiSfxOn ? 'lucide:volume-2' : 'lucide:volume-x'}
+                width="14"
+                height="14"
+              />
+            </button>
+
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setInboxOpen(true)}
+                aria-label="Open owner studio dashboard"
+                className="relative inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-bold rounded-xl bg-white border border-[#1C1917]/15 text-[#1C1917] hover:bg-orange-50 hover:border-orange-400 transition-all cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <iconify-icon icon="lucide:bar-chart-3" width="14" height="14" />
+                <span className="hidden lg:inline">Studio</span>
+                {unreadInboxCount > 0 && (
+                  <span
+                    data-testid="inbox-unread-badge"
+                    className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-orange-gradient text-[10px] font-mono-tabular font-bold text-white"
+                  >
+                    {unreadInboxCount}
+                  </span>
+                )}
+              </button>
+            )}
+
             <a
               href="#contact"
               onClick={() => setMobileMenuOpen(false)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-orange-gradient border-b-4 border-orange-900 text-white hover:brightness-110 active:translate-y-0.5 transition-all whitespace-nowrap shrink-0 shadow-sm shadow-orange-600/20"
+              className="inline-flex items-center gap-1 sm:gap-1.5 px-3 sm:px-4 py-2 text-xs font-bold rounded-xl bg-orange-gradient border-b-4 border-orange-900 text-white hover:brightness-110 active:translate-y-0.5 transition-all whitespace-nowrap shrink-0 shadow-sm shadow-orange-600/20"
             >
               <span>Let&apos;s Talk</span>
               <iconify-icon
                 icon="lucide:arrow-up-right"
                 width="14"
                 height="14"
+                className="hidden sm:inline-flex"
               />
             </a>
 
@@ -351,7 +846,11 @@ export function App() {
                   : 'Open navigation menu'
               }
               aria-expanded={mobileMenuOpen}
-              className="md:hidden inline-flex items-center justify-center w-9 h-9 rounded-xl bg-white border border-[#1C1917]/15 border-b-3 text-[#1C1917] cursor-pointer"
+              className={`md:hidden inline-flex items-center justify-center w-9 h-9 p-0 shrink-0 text-[#1C1917] cursor-pointer transition-all ${
+                mobileMenuOpen
+                  ? 'rounded-full bg-[#1C1917] text-white border border-[#1C1917]'
+                  : 'rounded-xl bg-white border border-[#1C1917]/15 border-b-3'
+              }`}
             >
               <iconify-icon
                 icon={mobileMenuOpen ? 'lucide:x' : 'lucide:menu'}
@@ -371,24 +870,102 @@ export function App() {
                 : 'animate-drawer-in'
             }`}
           >
-            {NAV_ITEMS.map((item) => (
+            <div className="grid grid-cols-2 gap-2">
+              {PRIMARY_NAV_ITEMS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => navigateTo(item.id)}
+                  className={`text-left px-3.5 py-2.5 rounded-xl text-sm font-bold cursor-pointer ${
+                    page === item.id
+                      ? 'bg-orange-gradient text-white'
+                      : 'bg-white border border-[#1C1917]/10 text-[#1C1917]'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="pt-1 text-[10px] font-bold uppercase tracking-wider text-[#78716C]">
+              Explore More
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {MORE_NAV_ITEMS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => navigateTo(item.id)}
+                  className={`flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs font-bold cursor-pointer ${
+                    page === item.id
+                      ? 'bg-orange-gradient text-white'
+                      : 'bg-white border border-[#1C1917]/10 text-[#1C1917]'
+                  }`}
+                >
+                  <iconify-icon icon={item.icon} width="14" height="14" />
+                  <span className="truncate">{item.id === 'terms' ? 'Terms' : item.label}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 pt-1">
               <button
-                key={item.id}
                 type="button"
-                onClick={() => navigateTo(item.id)}
-                className={`w-full text-left px-3.5 py-2.5 rounded-xl text-sm font-bold cursor-pointer ${
-                  page === item.id
-                    ? 'bg-orange-gradient text-white'
-                    : 'bg-white border border-[#1C1917]/10 text-[#1C1917]'
-                }`}
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setSearchOpen(true);
+                }}
+                className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-xs font-bold bg-white border border-[#1C1917]/12 text-[#1C1917] cursor-pointer"
               >
-                {item.label}
+                <iconify-icon icon="lucide:search" width="14" height="14" />
+                <span>Quick Search</span>
               </button>
-            ))}
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setBadgesOpen(true);
+                }}
+                className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-xs font-bold bg-white border border-[#1C1917]/12 text-[#1C1917] cursor-pointer"
+              >
+                <iconify-icon icon="lucide:trophy" width="14" height="14" className="text-orange-600" />
+                <span>Badges ({unlockedBadges.length}/{ACHIEVEMENTS.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setActivityOpen(true);
+                }}
+                className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-xs font-bold bg-white border border-[#1C1917]/12 text-[#1C1917] cursor-pointer"
+              >
+                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                <span>{activeVisitors > 0 ? `${activeVisitors} online` : 'Live Pulse'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleToggleUiSfx}
+                className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-xs font-bold bg-white border border-[#1C1917]/12 text-[#1C1917] cursor-pointer"
+              >
+                <iconify-icon
+                  icon={uiSfxOn ? 'lucide:volume-2' : 'lucide:volume-x'}
+                  width="14"
+                  height="14"
+                  className="text-orange-600"
+                />
+                <span>SFX {uiSfxOn ? 'On' : 'Off'}</span>
+              </button>
+            </div>
+
+            <PWAInstallButton
+              variant="mobile"
+              onAction={() => setMobileMenuOpen(false)}
+            />
+
             <button
               type="button"
               onClick={scrollToOffice}
-              className="w-full text-left px-3.5 py-2.5 rounded-xl text-sm font-bold bg-[#1C1917] text-white cursor-pointer"
+              className="w-full text-center px-3.5 py-2.5 rounded-xl text-sm font-bold bg-[#1C1917] text-white cursor-pointer"
             >
               Jump to 3D Office
             </button>
@@ -410,15 +987,31 @@ export function App() {
             onNavigate={navigateTo}
             onLaunch3DOffice={launch3DOffice}
             onInspectImage={(src, title) => setLightbox({ src, title })}
+            initialProjectId={deepLinkItemId}
+            onClearInitialProject={clearDeepLinkItem}
           />
         )}
 
         {page === 'certificates' && (
           <CertificatesPage
             onNavigate={navigateTo}
-            onInspectImage={(src, title) => setLightbox({ src, title })}
+            onInspectImage={openImageWithGallery}
+            initialCertId={deepLinkItemId}
+            onClearInitialCert={clearDeepLinkItem}
           />
         )}
+
+        {page === 'devlog' && (
+          <DevlogPage
+            onNavigate={navigateTo}
+            initialEntryId={deepLinkItemId}
+            onClearInitialEntry={clearDeepLinkItem}
+          />
+        )}
+
+        {page === 'arcade' && <ArcadePage onNavigate={navigateTo} />}
+
+        {page === 'resume' && <ResumePage onNavigate={navigateTo} />}
 
         {page === 'terms' && <TermsPage onNavigate={navigateTo} />}
 
@@ -437,6 +1030,18 @@ export function App() {
                       className="text-orange-600"
                     />
                     <span>Chandigarh, India</span>
+                    <span aria-hidden="true">·</span>
+                    <button
+                      type="button"
+                      onClick={() => setActivityOpen(true)}
+                      data-testid="live-presence-badge"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 hover:bg-emerald-100 transition-colors cursor-pointer font-mono-tabular text-[11px]"
+                    >
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                      <span>
+                        {activeVisitors > 0 ? `${activeVisitors} online` : 'Live pulse'}
+                      </span>
+                    </button>
                     <span aria-hidden="true">·</span>
                     <span>UI Designer &amp; Game Developer</span>
                     <span aria-hidden="true" className="hidden sm:inline">
@@ -513,7 +1118,7 @@ export function App() {
                   <div className="mt-9 pt-6 border-t border-[#1C1917]/10 grid grid-cols-3 gap-4">
                     <div>
                       <div className="font-display font-mono-tabular text-xl sm:text-2xl font-bold text-[#1C1917]">
-                        9+ yrs
+                        <AnimatedCounter value={9} suffix="+ yrs" />
                       </div>
                       <div className="text-xs font-semibold text-[#6A645B]">
                         Sololearn (2017–26)
@@ -521,7 +1126,7 @@ export function App() {
                     </div>
                     <div>
                       <div className="font-display font-mono-tabular text-xl sm:text-2xl font-bold text-orange-600">
-                        {FEATURED_PROJECTS.length}
+                        <AnimatedCounter value={FEATURED_PROJECTS.length} />
                       </div>
                       <div className="text-xs font-semibold text-[#6A645B]">
                         Original Projects
@@ -529,7 +1134,7 @@ export function App() {
                     </div>
                     <div>
                       <div className="font-display font-mono-tabular text-xl sm:text-2xl font-bold text-[#1C1917]">
-                        {CERTIFICATES.length}
+                        <AnimatedCounter value={CERTIFICATES.length} />
                       </div>
                       <div className="text-xs font-semibold text-[#6A645B]">
                         Verified Certificates
@@ -555,13 +1160,13 @@ export function App() {
             {/* INTERACTIVE 3D OFFICE SHOWCASE (Standalone Studio Render — Zero Extra Props) */}
             <section
               id="office-world"
-              className="relative border-t border-[#1C1917]/10 bg-[#141317] text-[#F5F2EB] py-14 lg:py-18"
+              className="relative border-t border-[#1C1917]/10 card-mesh-dark text-[#F5F2EB] py-14 lg:py-18"
             >
               <div
                 aria-hidden="true"
                 className="absolute top-0 left-0 right-0 h-1 bg-orange-gradient-warm"
               />
-              <ScrollReveal className="max-w-[1280px] mx-auto px-6">
+              <ScrollReveal variant="scale" className="max-w-[1280px] mx-auto px-6">
                 <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-7">
                   <div>
                     <div className="text-xs font-bold tracking-wide text-orange-400">
@@ -584,7 +1189,10 @@ export function App() {
 
                   <button
                     type="button"
-                    onClick={() => setOfficeExpanded(true)}
+                    onClick={() => {
+                      setOfficeForceLoad(true);
+                      setOfficeExpanded(true);
+                    }}
                     className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-bold rounded-xl bg-orange-gradient border-b-4 border-orange-900 text-white hover:brightness-110 active:translate-y-0.5 transition-all cursor-pointer self-start md:self-auto shrink-0"
                   >
                     <iconify-icon
@@ -598,14 +1206,23 @@ export function App() {
 
                 <CafeShowcaseCard
                   expanded={officeExpanded}
-                  onToggleExpand={() => setOfficeExpanded((prev) => !prev)}
+                  forceLoad={officeForceLoad}
+                  onToggleExpand={() => {
+                    setOfficeForceLoad(true);
+                    setOfficeExpanded((prev) => !prev);
+                  }}
+                  onOpenProjectById={(projectId) => {
+                    const found = FEATURED_PROJECTS.find((p) => p.id === projectId);
+                    if (found) setActiveProject(found);
+                  }}
+                  onOpenArcade={() => navigateTo('arcade')}
                 />
               </ScrollReveal>
             </section>
 
             {/* ABOUT & CREATIVE PHILOSOPHY STRIP WITH SATBOY TRANSPARENT PNG */}
             <section className="border-t border-[#1C1917]/10 bg-white py-14 lg:py-18">
-              <ScrollReveal className="max-w-[1280px] mx-auto px-6 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
+              <ScrollReveal variant="left" className="max-w-[1280px] mx-auto px-6 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
                 <div className="lg:col-span-5 relative flex items-center justify-center py-4">
                   <div
                     aria-hidden="true"
@@ -645,7 +1262,7 @@ export function App() {
                   </p>
 
                   <div className="mt-6 grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <div className="rounded-2xl bg-[#FAF8F4] border border-[#1C1917]/10 p-4 hover:border-orange-400 hover:-translate-y-1 transition-all">
+                    <div className="rounded-2xl card-mesh-ember card-playful border border-[#1C1917]/10 p-4">
                       <div className="flex items-center gap-2 font-display text-sm font-bold text-[#1C1917]">
                         <iconify-icon
                           icon="lucide:sparkles"
@@ -660,7 +1277,7 @@ export function App() {
                         response.
                       </p>
                     </div>
-                    <div className="rounded-2xl bg-[#FAF8F4] border border-[#1C1917]/10 p-4 hover:border-orange-400 hover:-translate-y-1 transition-all">
+                    <div className="rounded-2xl card-mesh-warm card-playful border border-[#1C1917]/10 p-4">
                       <div className="flex items-center gap-2 font-display text-sm font-bold text-[#1C1917]">
                         <iconify-icon
                           icon="lucide:sofa"
@@ -675,7 +1292,7 @@ export function App() {
                         studio lighting.
                       </p>
                     </div>
-                    <div className="rounded-2xl bg-[#FAF8F4] border border-[#1C1917]/10 p-4 hover:border-orange-400 hover:-translate-y-1 transition-all">
+                    <div className="rounded-2xl card-mesh-ember card-playful border border-[#1C1917]/10 p-4">
                       <div className="flex items-center gap-2 font-display text-sm font-bold text-[#1C1917]">
                         <iconify-icon
                           icon="lucide:code-xml"
@@ -769,7 +1386,7 @@ export function App() {
                         index={certIdx}
                         maxTilt={3}
                         as="article"
-                        className="group h-full rounded-3xl bg-white border border-[#1C1917]/10 overflow-hidden shadow-sm hover:border-orange-400 hover:shadow-xl transition-colors duration-200 flex flex-col justify-between"
+                        className="group h-full rounded-3xl card-mesh-warm card-playful border border-[#1C1917]/10 overflow-hidden shadow-sm flex flex-col justify-between"
                       >
                         <button
                           type="button"
@@ -827,7 +1444,7 @@ export function App() {
 
             {/* VISUAL SHOWCASE CAROUSEL */}
             <section className="border-t border-[#1C1917]/10 bg-white py-14 lg:py-18">
-              <ScrollReveal className="max-w-[1280px] mx-auto px-6">
+              <ScrollReveal variant="scale" className="max-w-[1280px] mx-auto px-6">
                 <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-7">
                   <div>
                     <div className="text-xs font-bold tracking-wide text-orange-600">
@@ -915,10 +1532,10 @@ export function App() {
                         key={phase.id}
                         type="button"
                         onClick={() => setActivePhaseId(phase.id)}
-                        className={`text-left rounded-3xl border p-6 transition-all duration-200 cursor-pointer flex flex-col justify-between hover:-translate-y-1.5 ${
+                        className={`text-left rounded-3xl border p-6 card-playful cursor-pointer flex flex-col justify-between ${
                           isActive
-                            ? 'bg-white border-orange-500 shadow-lg shadow-orange-950/8'
-                            : 'bg-white/80 border-[#1C1917]/10 hover:bg-white hover:shadow-md'
+                            ? 'card-mesh-ember border-orange-500 shadow-lg shadow-orange-950/10'
+                            : 'card-mesh-warm border-[#1C1917]/10'
                         }`}
                       >
                         <div>
@@ -1041,7 +1658,7 @@ export function App() {
                   {FEATURED_BRANDS.map((brand) => (
                     <div
                       key={brand.id}
-                      className="rounded-3xl bg-[#FAF8F4] border border-[#1C1917]/10 p-5 flex items-center gap-4 hover:bg-white hover:border-orange-400/70 hover:-translate-y-1.5 hover:shadow-lg transition-all duration-200"
+                      className="rounded-3xl card-mesh-warm card-playful border border-[#1C1917]/10 p-5 flex items-center gap-4"
                     >
                       <BrandLogo brand={brand.id} size={50} />
                       <div className="min-w-0">
@@ -1064,7 +1681,7 @@ export function App() {
                   {SKILL_CATEGORIES.map((group) => (
                     <div
                       key={group.id}
-                      className="rounded-3xl bg-[#FAF8F4] border border-[#1C1917]/10 p-6"
+                      className="rounded-3xl card-mesh-ember card-playful border border-[#1C1917]/10 p-6"
                     >
                       <div className="flex items-center gap-3">
                         <span className="w-10 h-10 rounded-xl bg-orange-gradient text-white inline-flex items-center justify-center shrink-0">
@@ -1152,7 +1769,7 @@ export function App() {
                         index={projIdx}
                         maxTilt={2.8}
                         as="article"
-                        className="h-full overflow-hidden rounded-3xl bg-white border border-[#1C1917]/10 p-5 sm:p-6 flex flex-col justify-between gap-5 hover:border-orange-400/70 hover:shadow-xl transition-colors duration-200"
+                        className="h-full overflow-hidden rounded-3xl card-mesh-warm card-playful border border-[#1C1917]/10 p-5 sm:p-6 flex flex-col justify-between gap-5"
                       >
                         <div>
                           {project.isLive3D ? (
@@ -1189,7 +1806,10 @@ export function App() {
                               <div className="relative z-10 flex flex-wrap items-center gap-2.5">
                                 <button
                                   type="button"
-                                  onClick={() => setOfficeExpanded(true)}
+                                  onClick={() => {
+                                    setOfficeForceLoad(true);
+                                    setOfficeExpanded(true);
+                                  }}
                                   className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-orange-gradient border-b-4 border-orange-900 text-white hover:brightness-110 active:translate-y-0.5 transition-all cursor-pointer"
                                 >
                                   <iconify-icon
@@ -1304,7 +1924,7 @@ export function App() {
               id="learnings"
               className="border-t border-[#1C1917]/10 bg-white py-14 lg:py-20"
             >
-              <ScrollReveal className="max-w-[1280px] mx-auto px-6 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
+              <ScrollReveal variant="right" className="max-w-[1280px] mx-auto px-6 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
                 <div className="lg:col-span-7">
                   <div className="text-xs font-bold tracking-wide text-orange-600">
                     My Learnings &amp; Key Takeaways
@@ -1368,18 +1988,20 @@ export function App() {
                 </div>
               </ScrollReveal>
             </section>
+            {/* VISITOR GUESTBOOK WALL (Live Firestore Sync) */}
+            <GuestbookSection />
           </>
         )}
         </div>
 
-        {/* CONTACT & CLEAN PURE BLACK FOOTER (Present on all pages — zero orange, zero patterns) */}
+        {/* CONTACT & CLEAN PURE BLACK FOOTER (Pure black bg, zero patterns, orange gradient for special text) */}
         <section
           id="contact"
           className="relative border-t border-white/10 bg-black text-white pt-16 pb-10 lg:pt-20"
         >
           <div className="max-w-[1280px] mx-auto px-6 grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
             <div className="lg:col-span-6">
-              <div className="text-xs font-bold uppercase tracking-[0.14em] text-zinc-400">
+              <div className="text-xs font-bold uppercase tracking-[0.14em] text-orange-gradient-light inline-block">
                 Collaborations &amp; Inquiries
               </div>
               <h2
@@ -1387,15 +2009,30 @@ export function App() {
                 style={{ textWrap: 'balance' }}
               >
                 Let&apos;s build something{' '}
-                <span className="text-zinc-400">tactile together.</span>
+                <span className="text-orange-gradient-light">
+                  tactile together.
+                </span>
               </h2>
-              <p className="mt-4 text-sm sm:text-base leading-relaxed text-zinc-400 max-w-[52ch]">
+              <p className="mt-4 text-sm sm:text-base leading-relaxed text-zinc-300 max-w-[52ch]">
                 Open to collaborations in UI/UX Design, stylized 3D environments
                 in Blender, Android game HUDs, and interactive WebGL builds.
                 Based in Chandigarh, India—working with teams worldwide.
               </p>
 
               <div className="mt-7 flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playSfx('soft');
+                    setHireWizardOpen(true);
+                  }}
+                  data-testid="open-hire-wizard-btn"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-bold rounded-xl bg-orange-gradient text-white shadow-lg shadow-orange-600/25 hover:brightness-110 active:translate-y-0.5 transition-all cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <iconify-icon icon="lucide:sparkles" width="15" height="15" />
+                  <span>Start Guided Brief</span>
+                </button>
+
                 <a
                   href="mailto:sujeetgau12@gmail.com"
                   className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-bold rounded-xl bg-white text-black hover:bg-zinc-200 active:translate-y-0.5 transition-all whitespace-nowrap shrink-0"
@@ -1416,6 +2053,22 @@ export function App() {
                   />
                   <span>{emailCopied ? 'Email Copied!' : 'Copy Email'}</span>
                 </button>
+
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => setInboxOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-bold rounded-xl bg-zinc-900 border border-white/25 text-white hover:bg-white hover:text-black active:translate-y-0.5 transition-all cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <iconify-icon icon="lucide:bar-chart-3" width="14" height="14" />
+                    <span>Owner Studio</span>
+                    {unreadInboxCount > 0 && (
+                      <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-white text-black font-mono-tabular text-[10px] font-bold">
+                        {unreadInboxCount}
+                      </span>
+                    )}
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1435,9 +2088,23 @@ export function App() {
                   >
                     <iconify-icon icon="lucide:check" width="15" height="15" />
                     <span>
-                      Thanks for reaching out! Your message has been queued—or
-                      email directly at sujeetgau12@gmail.com.
+                      Message saved to Hritik&apos;s inbox! Thanks for reaching
+                      out—you can also email sujeetgau12@gmail.com directly.
                     </span>
+                  </div>
+                )}
+
+                {contactError && (
+                  <div
+                    role="alert"
+                    className="rounded-xl bg-zinc-950 border border-white/25 px-4 py-3 text-xs text-zinc-200 flex items-center gap-2 animate-slide-swap"
+                  >
+                    <iconify-icon
+                      icon="lucide:alert-circle"
+                      width="15"
+                      height="15"
+                    />
+                    <span>{contactError}</span>
                   </div>
                 )}
 
@@ -1526,10 +2193,11 @@ export function App() {
 
                 <button
                   type="submit"
-                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-bold rounded-xl bg-white text-black hover:bg-zinc-200 active:translate-y-0.5 transition-all cursor-pointer"
+                  disabled={contactSending}
+                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-bold rounded-xl bg-white text-black hover:bg-zinc-200 active:translate-y-0.5 transition-all cursor-pointer disabled:opacity-60"
                 >
                   <iconify-icon icon="lucide:send" width="15" height="15" />
-                  <span>Send Message</span>
+                  <span>{contactSending ? 'Sending...' : 'Send Message'}</span>
                 </button>
               </form>
             </div>
@@ -1569,19 +2237,23 @@ export function App() {
           <footer className="max-w-[1280px] mx-auto px-6 mt-10 pt-8 border-t border-white/10">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-8 pb-8">
               <div className="lg:col-span-2">
-                <div className="flex items-center gap-3">
-                  <span className="w-10 h-10 rounded-xl bg-white text-black inline-flex items-center justify-center font-display font-bold text-base shrink-0">
+                <button
+                  type="button"
+                  onClick={() => navigateTo('home')}
+                  className="flex items-center gap-3 text-left group cursor-pointer"
+                >
+                  <span className="brand-tile-animate w-10 h-10 rounded-xl bg-orange-gradient border-b-3 border-orange-900 text-white inline-flex items-center justify-center font-display font-bold text-base shrink-0 shadow-md shadow-orange-600/25">
                     H
                   </span>
                   <div>
-                    <div className="font-display text-lg font-bold text-white leading-tight">
+                    <div className="font-display text-lg font-bold leading-tight brand-text-shimmer-dark inline-block">
                       Hritik Gautam
                     </div>
                     <div className="text-[11px] font-semibold text-zinc-400">
                       UI Designer &amp; Game Developer · Chandigarh
                     </div>
                   </div>
-                </div>
+                </button>
                 <p className="mt-3 text-xs leading-relaxed text-zinc-400 max-w-md">
                   Blending human-centered design systems, my interactive 3D
                   Office in Blender &amp; Three.js, playable prototypes, and 9+
@@ -1647,6 +2319,33 @@ export function App() {
                       className="hover:text-white transition-colors cursor-pointer"
                     >
                       Interactive 3D Office
+                    </button>
+                  </li>
+                  <li>
+                    <button
+                      type="button"
+                      onClick={() => navigateTo('devlog')}
+                      className="hover:text-white transition-colors cursor-pointer"
+                    >
+                      Devlog Journal
+                    </button>
+                  </li>
+                  <li>
+                    <button
+                      type="button"
+                      onClick={() => navigateTo('arcade')}
+                      className="hover:text-white transition-colors cursor-pointer"
+                    >
+                      Mini-Game Arcade
+                    </button>
+                  </li>
+                  <li>
+                    <button
+                      type="button"
+                      onClick={() => navigateTo('resume')}
+                      className="hover:text-white transition-colors cursor-pointer"
+                    >
+                      Resume &amp; CV
                     </button>
                   </li>
                   <li>
@@ -1719,9 +2418,25 @@ export function App() {
       <ProjectDetailModal
         project={activeProject}
         onClose={() => setActiveProject(null)}
-        onLaunch3DOffice={() => setOfficeExpanded(true)}
+        onLaunch3DOffice={() => {
+          setOfficeForceLoad(true);
+          setOfficeExpanded(true);
+        }}
         onInspectImage={(src, title) => setLightbox({ src, title })}
+        initialReaction={
+          activeProject ? reactionsMap[activeProject.id] : undefined
+        }
+        onReactionChange={handleReactionChange}
       />
+
+      {/* Owner-Only Studio Analytics & Moderation Dashboard */}
+      {isAdmin && (
+        <OwnerDashboardModal
+          open={inboxOpen}
+          onClose={() => setInboxOpen(false)}
+          onUnreadCountChange={setUnreadInboxCount}
+        />
+      )}
 
       {/* Lightbox Image Viewer Modal */}
       {lightboxPresence.shouldRender && activeLightbox && (
@@ -1745,29 +2460,191 @@ export function App() {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-4 px-5 py-3.5 border-b border-white/10 text-[#F7F5F0]">
-              <span className="font-display text-sm font-bold truncate">
-                {activeLightbox.title}
-              </span>
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="font-display text-sm font-bold truncate">
+                  {activeLightbox.title}
+                </span>
+                {activeLightbox.items && activeLightbox.items.length > 1 && (
+                  <span className="font-mono-tabular text-[11px] text-[#A69F95] shrink-0">
+                    {(activeLightbox.index ?? 0) + 1}/{activeLightbox.items.length}
+                  </span>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => setLightbox(null)}
                 aria-label="Close image preview"
-                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 transition-colors cursor-pointer"
+                className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 text-white inline-flex items-center justify-center p-0 transition-colors cursor-pointer shrink-0"
               >
                 <iconify-icon icon="lucide:x" width="16" height="16" />
               </button>
             </div>
-            <div className="p-4 flex items-center justify-center bg-[#09090C]">
+            <div
+              onTouchStart={(e) => {
+                const t = e.touches[0];
+                if (t) setLightboxTouch({ x: t.clientX, y: t.clientY });
+              }}
+              onTouchEnd={(e) => {
+                if (!lightboxTouch || !activeLightbox.items || activeLightbox.items.length <= 1) return;
+                const t = e.changedTouches[0];
+                if (!t) return;
+                const swipe = detectHorizontalSwipe(
+                  lightboxTouch.x,
+                  lightboxTouch.y,
+                  t.clientX,
+                  t.clientY,
+                );
+                if (swipe === 'next') stepLightbox(1);
+                else if (swipe === 'prev') stepLightbox(-1);
+                setLightboxTouch(null);
+              }}
+              className="relative p-4 flex items-center justify-center bg-[#09090C] touch-pan-y"
+            >
+              {activeLightbox.items && activeLightbox.items.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => stepLightbox(-1)}
+                  aria-label="Previous image"
+                  className="absolute left-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-xl bg-black/75 border border-white/15 text-white hover:bg-orange-600 transition-colors cursor-pointer inline-flex items-center justify-center"
+                >
+                  <iconify-icon icon="lucide:chevron-left" width="18" height="18" />
+                </button>
+              )}
               <img
                 src={activeLightbox.src}
                 alt={activeLightbox.title}
                 referrerPolicy="no-referrer"
                 className="max-h-[76vh] w-auto object-contain rounded-lg"
               />
+              {activeLightbox.items && activeLightbox.items.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => stepLightbox(1)}
+                  aria-label="Next image"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-xl bg-black/75 border border-white/15 text-white hover:bg-orange-600 transition-colors cursor-pointer inline-flex items-center justify-center"
+                >
+                  <iconify-icon icon="lucide:chevron-right" width="18" height="18" />
+                </button>
+              )}
             </div>
           </div>
         </div>
       )}
+
+      {/* Global Command Palette (Ctrl/⌘ + K) */}
+      <CommandPalette
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        onNavigate={navigateTo}
+        onOpenProject={(projectId) => {
+          setPage('projects');
+          setDeepLinkItemId(projectId);
+          window.history.replaceState(
+            null,
+            '',
+            `#/projects/${encodeURIComponent(projectId)}`,
+          );
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+        onOpenCert={(certId) => {
+          setPage('certificates');
+          setDeepLinkItemId(certId);
+          window.history.replaceState(
+            null,
+            '',
+            `#/certificates/${encodeURIComponent(certId)}`,
+          );
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+        onOpenDevlogEntry={(entryId) => {
+          setPage('devlog');
+          setDeepLinkItemId(entryId);
+          window.history.replaceState(
+            null,
+            '',
+            `#/devlog/${encodeURIComponent(entryId)}`,
+          );
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+        onLaunch3DOffice={launch3DOffice}
+        onOpenBadges={() => setBadgesOpen(true)}
+        onOpenHireWizard={() => setHireWizardOpen(true)}
+        onCopyEmail={() => void handleCopyEmail()}
+      />
+
+      {/* Interactive Project Brief & Hire-Me Wizard */}
+      <HireWizardModal
+        open={hireWizardOpen}
+        onClose={() => setHireWizardOpen(false)}
+      />
+
+      {/* Explorer Badges Modal & Floating Toast */}
+      <AchievementsModal
+        open={badgesOpen}
+        unlockedIds={unlockedBadges}
+        onClose={() => setBadgesOpen(false)}
+        onNavigate={navigateTo}
+        onOpenSearch={() => setSearchOpen(true)}
+        onLaunch3DOffice={launch3DOffice}
+      />
+      <AchievementToast
+        badge={toastBadge}
+        onDismiss={() => setToastBadge(null)}
+      />
+
+      {/* Live Studio Presence & Activity Feed Modal */}
+      <LiveStudioActivityModal
+        open={activityOpen}
+        onClose={() => setActivityOpen(false)}
+        onNavigate={navigateTo}
+        onActiveCountChange={setActiveVisitors}
+      />
+
+      {/* Saved & Compare Favorite Projects Tray Modal */}
+      <SavedProjectsModal
+        open={savedTrayOpen}
+        savedIds={savedIds}
+        onClose={() => setSavedTrayOpen(false)}
+        onRemoveSaved={removeSaved}
+        onClearSaved={clearSaved}
+        onOpenProject={(projectId) => {
+          setPage('projects');
+          setDeepLinkItemId(projectId);
+          window.history.replaceState(
+            null,
+            '',
+            `#/projects/${encodeURIComponent(projectId)}`,
+          );
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+      />
+
+      {/* Floating Saved Projects Shortlist Pill */}
+      {savedIds.length > 0 && (
+        <button
+          type="button"
+          onClick={() => setSavedTrayOpen(true)}
+          data-testid="saved-tray-pill"
+          className="fixed bottom-5 left-5 z-40 inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-[#141317] text-white border border-orange-500/50 shadow-xl shadow-black/30 hover:bg-orange-600 hover:border-orange-400 active:scale-95 transition-all cursor-pointer text-xs font-bold"
+        >
+          <iconify-icon
+            icon="lucide:bookmark-check"
+            width="15"
+            height="15"
+            className="text-orange-400"
+          />
+          <span>Saved</span>
+          <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-orange-gradient text-white font-mono-tabular text-[11px] font-bold">
+            {savedIds.length}
+          </span>
+        </button>
+      )}
+
+      {/* Polite 30-Second Login Prompt */}
+      <LoginPromptModal />
+
+      {/* Offline Status Pill */}
+      <OfflineIndicator />
     </div>
   );
 }

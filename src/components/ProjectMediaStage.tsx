@@ -1,4 +1,5 @@
 import type { ProjectScreen, ProjectStackTag } from '../data/portfolioData';
+import { AndroidPhoneMockup } from './AndroidPhoneMockup';
 
 interface ProjectMediaStageProps {
   title: string;
@@ -18,6 +19,7 @@ interface PhoneFrameProps {
   screen: ProjectScreen;
   projectTitle: string;
   className: string;
+  tone?: 'obsidian' | 'titanium';
   onInspectImage?: (src: string, title: string) => void;
 }
 
@@ -25,28 +27,21 @@ function PhoneFrame({
   screen,
   projectTitle,
   className,
+  tone = 'obsidian',
   onInspectImage,
 }: PhoneFrameProps) {
   const label = `Inspect ${projectTitle} — ${screen.caption}`;
   return (
-    <button
-      type="button"
+    <AndroidPhoneMockup
+      src={screen.src}
+      alt={`${projectTitle} — ${screen.caption}`}
+      ariaLabel={label}
+      tone={tone}
       onClick={() =>
         onInspectImage?.(screen.src, `${projectTitle} — ${screen.caption}`)
       }
-      aria-label={label}
-      className={`relative block rounded-[26px] bg-[#16151A] p-[5px] shadow-[0_22px_40px_-14px_rgba(12,11,16,0.58)] ring-1 ring-white/20 transition-transform duration-300 ease-out cursor-zoom-in focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-500 ${className}`}
-    >
-      <span className="block w-full h-full rounded-[21px] overflow-hidden bg-[#0E0D12]">
-        <img
-          src={screen.src}
-          alt={`${projectTitle} — ${screen.caption}`}
-          loading="eager"
-          decoding="async"
-          className="w-full h-full object-cover object-top"
-        />
-      </span>
-    </button>
+      className={className}
+    />
   );
 }
 

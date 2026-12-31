@@ -1,1 +1,9 @@
-export type PageId = 'home' | 'about' | 'projects' | 'certificates' | 'terms';
+export type PageId =
+  | 'home'
+  | 'about'
+  | 'projects'
+  | 'certificates'
+  | 'devlog'
+  | 'arcade'
+  | 'resume'
+  | 'terms';

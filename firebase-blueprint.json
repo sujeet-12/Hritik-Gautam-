@@ -1,0 +1,267 @@
+{
+  "entities": {
+    "ContactMessage": {
+      "title": "ContactMessage",
+      "description": "Private collaboration inquiry submitted via the portfolio contact form. Read/list/update/delete restricted strictly to the verified site owner.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Sender full name."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 120,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$",
+          "description": "Sender email address (PII, admin-only readable)."
+        },
+        "topic": {
+          "type": "string",
+          "enum": [
+            "UI/UX Design",
+            "3D Art & Blender",
+            "Game Development",
+            "Web & Interactive"
+          ],
+          "description": "Inquiry topic."
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1500,
+          "description": "Project brief or message body."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["new", "read", "archived"],
+          "description": "Inbox triage status controlled by admin."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned creation timestamp."
+        }
+      },
+      "required": ["name", "email", "topic", "message", "status", "createdAt"]
+    },
+    "GuestbookEntry": {
+      "title": "GuestbookEntry",
+      "description": "Public visitor guestbook note without any PII or email fields.",
+      "type": "object",
+      "properties": {
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Authenticated author UID."
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Display name shown on the wall."
+        },
+        "roleTag": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40,
+          "description": "Optional short label like Designer, Dev, or Friend."
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400,
+          "description": "Short guestbook note."
+        },
+        "mood": {
+          "type": "string",
+          "enum": ["spark", "fire", "rocket", "heart", "code"],
+          "description": "Selected visual vibe tag."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Public visibility flag (must be true on create)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned creation timestamp."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Optional pin flag controlled exclusively by admin."
+        },
+        "adminReply": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 400,
+          "description": "Optional owner reply displayed beneath the note."
+        },
+        "adminRepliedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned timestamp of the latest owner reply."
+        }
+      },
+      "required": [
+        "authorUid",
+        "authorName",
+        "roleTag",
+        "message",
+        "mood",
+        "isPublic",
+        "createdAt"
+      ]
+    },
+    "ProjectReactionSummary": {
+      "title": "ProjectReactionSummary",
+      "description": "Compact public aggregate reaction counters per project.",
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Slug matching FEATURED_PROJECTS id."
+        },
+        "likeCount": {
+          "type": "integer",
+          "description": "Total like reactions."
+        },
+        "fireCount": {
+          "type": "integer",
+          "description": "Total fire reactions."
+        },
+        "wowCount": {
+          "type": "integer",
+          "description": "Total sparkle/wow reactions."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned last update timestamp."
+        }
+      },
+      "required": ["projectId", "likeCount", "fireCount", "wowCount", "updatedAt"]
+    },
+    "ProjectReactionVote": {
+      "title": "ProjectReactionVote",
+      "description": "Per-user atomic reaction selection for a project.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Authenticated voter UID."
+        },
+        "reaction": {
+          "type": "string",
+          "enum": ["like", "fire", "wow", "none"],
+          "description": "Current active reaction for this user."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned timestamp."
+        }
+      },
+      "required": ["uid", "reaction", "updatedAt"]
+    },
+    "ArcadeScore": {
+      "title": "ArcadeScore",
+      "description": "Public high-score entry for the built-in mini-game arcade. Zero PII stored.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Authenticated player UID."
+        },
+        "playerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Short public display handle shown on the leaderboard."
+        },
+        "gameId": {
+          "type": "string",
+          "enum": ["runner", "breaker", "snake", "catcher"],
+          "description": "Which arcade mini-game produced the score."
+        },
+        "score": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 999999,
+          "description": "Final run score."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned submission timestamp."
+        }
+      },
+      "required": ["uid", "playerName", "gameId", "score", "createdAt"]
+    },
+    "VisitorPresence": {
+      "title": "VisitorPresence",
+      "description": "Ephemeral anonymous visitor presence heartbeat without any PII.",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Random per-tab anonymous session identifier."
+        },
+        "page": {
+          "type": "string",
+          "enum": ["home", "about", "projects", "certificates", "devlog", "arcade", "resume", "terms"],
+          "description": "Currently active portfolio page slug."
+        },
+        "lastSeen": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned heartbeat timestamp."
+        }
+      },
+      "required": ["sessionId", "page", "lastSeen"]
+    }
+  },
+  "firestore": {
+    "/contactMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/ContactMessage" },
+      "description": "Public write-only contact submissions; strictly admin-only read/list/update/delete."
+    },
+    "/guestbookEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/GuestbookEntry" },
+      "description": "Publicly readable visitor guestbook entries; verified Google users can create and delete their own."
+    },
+    "/projectReactions/{projectId}": {
+      "schema": { "$ref": "#/entities/ProjectReactionSummary" },
+      "description": "Aggregate reaction counters for each project, updated atomically with user vote docs."
+    },
+    "/projectReactions/{projectId}/votes/{uid}": {
+      "schema": { "$ref": "#/entities/ProjectReactionVote" },
+      "description": "Individual user vote state paired atomically with the parent projectReactions counters."
+    },
+    "/arcadeScores/{entryId}": {
+      "schema": { "$ref": "#/entities/ArcadeScore" },
+      "description": "Publicly readable arcade high scores; verified Google users can submit scores and admins can moderate."
+    },
+    "/visitorPresence/{sessionId}": {
+      "schema": { "$ref": "#/entities/VisitorPresence" },
+      "description": "Zero-PII ephemeral anonymous presence heartbeats with server-validated timestamps."
+    }
+  }
+}

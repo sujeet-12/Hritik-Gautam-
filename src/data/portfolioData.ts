@@ -54,6 +54,10 @@ export interface ProjectItem {
   isPending?: boolean;
   isShowcase?: boolean;
   featuredOnHome?: boolean;
+  liveUrl?: string;
+  liveLabel?: string;
+  repoUrl?: string;
+  repoLabel?: string;
 }
 
 export interface CarouselSlide {
@@ -598,6 +602,8 @@ export const FEATURED_PROJECTS: ProjectItem[] = [
     themeBg: 'from-[#18141E] via-[#111015] to-[#09090C]',
     isLive3D: true,
     featuredOnHome: true,
+    repoUrl: 'https://github.com/sujeet-12',
+    repoLabel: 'GitHub',
   },
   {
     id: 'codecanvas',
@@ -632,6 +638,8 @@ export const FEATURED_PROJECTS: ProjectItem[] = [
     ],
     isShowcase: true,
     featuredOnHome: true,
+    repoUrl: 'https://github.com/sujeet-12',
+    repoLabel: 'GitHub',
   },
   {
     id: 'aw-website',
@@ -670,6 +678,8 @@ export const FEATURED_PROJECTS: ProjectItem[] = [
     ],
     isShowcase: true,
     featuredOnHome: true,
+    repoUrl: 'https://github.com/sujeet-12',
+    repoLabel: 'GitHub',
   },
   {
     id: 'portfolio-navy',
@@ -708,6 +718,8 @@ export const FEATURED_PROJECTS: ProjectItem[] = [
     ],
     isShowcase: true,
     featuredOnHome: true,
+    repoUrl: 'https://github.com/sujeet-12',
+    repoLabel: 'GitHub',
   },
   {
     id: 'hid-india',
@@ -742,6 +754,8 @@ export const FEATURED_PROJECTS: ProjectItem[] = [
     ],
     isShowcase: true,
     featuredOnHome: true,
+    repoUrl: 'https://github.com/sujeet-12',
+    repoLabel: 'GitHub',
   },
   {
     id: 'valentine-deeplove',
@@ -784,6 +798,8 @@ export const FEATURED_PROJECTS: ProjectItem[] = [
     ],
     isShowcase: true,
     featuredOnHome: true,
+    repoUrl: 'https://github.com/sujeet-12',
+    repoLabel: 'GitHub',
   },
   {
     id: 'contest-hub',

@@ -1,5 +1,8 @@
 {
   "name": "Hritik Gautam — 3D Portfolio",
   "description": "Interactive 3D Portfolio Website for Hritik Gautam, UI Designer & Game Developer from Chandigarh, India.",
-  "requestFramePermissions": []
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }
